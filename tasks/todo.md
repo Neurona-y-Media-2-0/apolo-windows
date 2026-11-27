@@ -8,16 +8,16 @@ Basado en [docs/SPEC-windows-app.md](../docs/SPEC-windows-app.md) y [tasks/plan.
   - **Files:** `Cargo.toml`, `src/lib.rs`, `src/contracts.rs`, `src/homograph.rs`, `src/telemetry.rs`, `src/main.rs`
   - **Verification:** `cargo test` pasa contratos JSON, detección homógrafa, validación de política y cola offline con servidor TCP local.
 
-- [ ] **Task 2: Guardia de Terminal y Anti-ClickFix con bloqueo estricto (`guard-terminal`)**
+- [x] **Task 2: Guardia de Terminal y Anti-ClickFix con bloqueo estricto (`guard-terminal`)**
   - **Files:** `src/guards/mod.rs`, `src/guards/terminal.rs`, `src/lib.rs`
   - **Verification:** `cargo test` valida detección ClickFix en portapapeles/cmdline y protección de PIDs propios/sistema.
 
-- [ ] **Task 3: Guardia de Cámara y Micrófono vía `ConsentStore` + sesión remota (`guard-privacy`)**
+- [x] **Task 3: Guardia de Cámara y Micrófono vía `ConsentStore` + sesión remota (`guard-privacy`)**
   - **Files:** `src/guards/privacy.rs`, `src/guards/mod.rs`
   - **Verification:** `cargo test` verifica parsing de `ConsentStore` (`NonPackaged` con `#`), `LastUsedTimeStop == 0`, `SM_REMOTESESSION` y whitelist.
 
 ### Checkpoint: After Tasks 1–3
-- [ ] `cargo test` pasa sin errores
+- [x] `cargo test` pasa sin errores
 
 ## Phase 2: App & Sandbox Guards
 
