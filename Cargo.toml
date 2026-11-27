@@ -1,0 +1,24 @@
+[package]
+name = "aegisqro-windows"
+version = "0.1.0"
+edition = "2021"
+description = "AegisQRO Native Windows Endpoint Protection System"
+
+[dependencies]
+eframe = "0.29"
+tray-icon = "0.19"
+image = { version = "0.25", default-features = false, features = ["png"] }
+arboard = "3.4"
+winreg = "0.52"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
+sysinfo = "0.30"
+notify = "6.1"
+ureq = { version = "2.9", features = ["json"] }
+idna = "1.0"
+sha2 = "0.10"
+chrono = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
