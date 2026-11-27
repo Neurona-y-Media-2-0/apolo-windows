@@ -21,16 +21,16 @@ Basado en [docs/SPEC-windows-app.md](../docs/SPEC-windows-app.md) y [tasks/plan.
 
 ## Phase 2: App & Sandbox Guards
 
-- [ ] **Task 4: Guardia de Correo y Apps Nativas (`guard-apps`)**
+- [x] **Task 4: Guardia de Correo y Apps Nativas (`guard-apps`)**
   - **Files:** `src/guards/apps.rs`, `src/guards/mod.rs`
   - **Verification:** `cargo test` valida extracción de URLs y detección de homógrafos/spoofing en apps nativas.
 
-- [ ] **Task 5: Guardia de Sandbox Aislado para `.exe` y `.pdf` con Cuarentena (`guard-sandbox`)**
+- [x] **Task 5: Guardia de Sandbox Aislado para `.exe` y `.pdf` con Cuarentena (`guard-sandbox`)**
   - **Files:** `src/guards/sandbox.rs`, `src/guards/mod.rs`
   - **Verification:** `cargo test` valida filtro `.pdf`/`.exe`, cuarentena, generación `.wsb` diferenciada y `WindowsSandboxReport`.
 
 ### Checkpoint: After Tasks 4–5
-- [ ] Todos los 4 guardias pasan pruebas unitarias deterministas y `cargo test` en verde.
+- [x] Todos los 4 guardias pasan pruebas unitarias deterministas y `cargo test` en verde.
 
 ## Phase 3: Native UI, Tray & E2E Demo
 

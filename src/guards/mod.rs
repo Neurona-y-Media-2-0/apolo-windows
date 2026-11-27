@@ -1,4 +1,6 @@
+pub mod apps;
 pub mod privacy;
+pub mod sandbox;
 pub mod terminal;
 
 use chrono::Utc;
