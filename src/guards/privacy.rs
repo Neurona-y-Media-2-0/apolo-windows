@@ -185,6 +185,7 @@ pub fn build_privacy_telemetry(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn enforce_privacy_usages(
     usages: &[ActiveDeviceUsage],
     whitelist: &[String],
@@ -223,11 +224,13 @@ pub fn enforce_privacy_usages(
                     .map(|s| s.eq_ignore_ascii_case(&target_exe))
                     .unwrap_or(false);
 
-            if exe_matches && is_safe_to_kill(pid, &pname, protected) && !killed_pids.contains(&pid) {
-                if proc_item.kill() {
-                    killed_pids.insert(pid);
-                    killed_any = true;
-                }
+            if exe_matches
+                && is_safe_to_kill(pid, &pname, protected)
+                && !killed_pids.contains(&pid)
+                && proc_item.kill()
+            {
+                killed_pids.insert(pid);
+                killed_any = true;
             }
         }
 

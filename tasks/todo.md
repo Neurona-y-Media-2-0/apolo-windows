@@ -34,9 +34,9 @@ Basado en [docs/SPEC-windows-app.md](../docs/SPEC-windows-app.md) y [tasks/plan.
 
 ## Phase 3: Native UI, Tray & E2E Demo
 
-- [ ] **Task 6: Interfaz Nativa `egui` + `tray-icon` y Panel de Demo 90s (`ui-tray`)**
+- [x] **Task 6: Interfaz Nativa `egui` + `tray-icon` y Panel de Demo 90s (`ui-tray`)**
   - **Files:** `src/ui.rs`, `src/main.rs`
   - **Verification:** `cargo test`, `cargo clippy -- -D warnings`, `cargo build --release` y prueba E2E `--demo-cli` contra servidor local.
 
 ### Checkpoint: Complete
-- [ ] Todos los criterios de éxito de `docs/SPEC-windows-app.md` cumplidos y commits atómicos listos en `main`.
+- [x] Todos los criterios de éxito de `docs/SPEC-windows-app.md` cumplidos y commits atómicos listos en `main`.

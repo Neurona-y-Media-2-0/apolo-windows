@@ -61,13 +61,8 @@ pub fn extract_urls(text: &str) -> Vec<String> {
     let mut urls = Vec::new();
     for raw_token in text.split_whitespace() {
         let token = raw_token
-            .trim_start_matches(|c: char| matches!(c, '<' | '>' | '"' | '\'' | '(' | '['))
-            .trim_end_matches(|c: char| {
-                matches!(
-                    c,
-                    '<' | '>' | '"' | '\'' | '(' | ')' | '[' | ']' | '.' | ',' | ';' | '!' | '?'
-                )
-            });
+            .trim_start_matches(['<', '>', '"', '\'', '(', '['])
+            .trim_end_matches(['<', '>', '"', '\'', '(', ')', '[', ']', '.', ',', ';', '!', '?']);
         let lower = token.to_ascii_lowercase();
         if lower.starts_with("http://")
             || lower.starts_with("https://")
