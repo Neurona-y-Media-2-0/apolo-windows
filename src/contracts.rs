@@ -84,12 +84,13 @@ impl Default for TiPolicy {
     fn default() -> Self {
         Self {
             version: 0,
-            trusted_download_hosts: vec!["aegisqro.internal".into()],
+            trusted_download_hosts: vec!["apolo.internal".into(), "aegisqro.internal".into()],
             protected_domains: vec![
                 "apple-support.com".into(),
                 "sat.gob.mx".into(),
                 "bbva.mx".into(),
                 "banorte.com".into(),
+                "apolo.internal".into(),
                 "aegisqro.internal".into(),
             ],
             dangerous_extensions: vec![

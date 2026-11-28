@@ -112,7 +112,7 @@ mod tests {
             self_pid: 4242,
             parent_pid: Some(1111),
         };
-        assert!(!is_safe_to_kill(4242, "aegisqro-windows.exe", &prot));
+        assert!(!is_safe_to_kill(4242, "apolo-windows.exe", &prot));
         assert!(!is_safe_to_kill(1111, "cmd.exe", &prot));
         assert!(!is_safe_to_kill(888, "svchost.exe", &prot));
         assert!(!is_safe_to_kill(999, "explorer.exe", &prot));

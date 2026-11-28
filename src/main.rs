@@ -1,13 +1,13 @@
 #![windows_subsystem = "windows"]
 
-use aegisqro_windows::guards::sandbox::{
+use apolo_windows::guards::sandbox::{
     build_sandbox_report, collect_sandbox_telemetry, compute_file_info,
     evaluate_download_in_sandbox, is_pdf_path, SandboxEvaluation,
 };
-use aegisqro_windows::telemetry::{AgentConfig, TelemetryClient};
-use aegisqro_windows::ui::{
+use apolo_windows::telemetry::{AgentConfig, TelemetryClient};
+use apolo_windows::ui::{
     build_demo_cli_report, load_egui_icon_safe, load_preferences, spawn_guard_worker,
-    AegisWindowsApp, SharedAppState,
+    ApoloWindowsApp, SharedAppState,
 };
 use eframe::egui;
 use std::env;
@@ -34,7 +34,7 @@ fn main() {
                 let path = Path::new(target);
                 let is_pdf = is_pdf_path(path);
                 let info = compute_file_info(path).unwrap_or_else(|_| {
-                    aegisqro_windows::contracts::SandboxFileInfo {
+                    apolo_windows::contracts::SandboxFileInfo {
                         filename: path
                             .file_name()
                             .and_then(|n| n.to_str())
@@ -55,7 +55,7 @@ fn main() {
             "--scan-file" => {
                 let target = args
                     .get(2)
-                    .expect("Uso: AegisQRO.exe --scan-file <ruta>");
+                    .expect("Uso: Apolo.exe --scan-file <ruta>");
                 let qdir = cfg.data_dir.join("Quarantine");
                 match evaluate_download_in_sandbox(
                     Path::new(target),
@@ -66,7 +66,7 @@ fn main() {
                 ) {
                     Ok(SandboxEvaluation::CleanAllowed { filename, .. }) => {
                         println!(
-                            "[AegisQRO] Verificado en Sandbox sin amenazas: {filename} (permitido)"
+                            "[Apolo] Verificado en Sandbox sin amenazas: {filename} (permitido)"
                         );
                     }
                     Ok(SandboxEvaluation::ThreatIsolated {
@@ -76,13 +76,13 @@ fn main() {
                     }) => {
                         let synced = telemetry.send_sandbox_report(&rep);
                         println!(
-                            "[AegisQRO] {} | wsb={} | synced={synced}",
+                            "[Apolo] {} | wsb={} | synced={synced}",
                             alert.title,
                             wsb.display()
                         );
                     }
                     Err(err) => {
-                        eprintln!("[AegisQRO] Error: {err}");
+                        eprintln!("[Apolo] Error: {err}");
                         std::process::exit(1);
                     }
                 }
@@ -94,7 +94,7 @@ fn main() {
                     return;
                 }
                 Err(err) => {
-                    eprintln!("[AegisQRO] Demo CLI error: {err}");
+                    eprintln!("[Apolo] Demo CLI error: {err}");
                     std::process::exit(1);
                 }
             },
@@ -113,16 +113,16 @@ fn main() {
             .with_inner_size([980.0, 680.0])
             .with_min_inner_size([760.0, 540.0])
             .with_icon(load_egui_icon_safe())
-            .with_title("AegisQRO Windows — Endpoint Protection"),
+            .with_title("Apolo Windows — Endpoint Protection"),
         ..Default::default()
     };
 
     let data_dir = cfg.data_dir.clone();
     if let Err(err) = eframe::run_native(
-        "AegisQRO Windows",
+        "Apolo Windows",
         options,
-        Box::new(move |cc| Ok(Box::new(AegisWindowsApp::new(cc, state, data_dir, cmd_tx)))),
+        Box::new(move |cc| Ok(Box::new(ApoloWindowsApp::new(cc, state, data_dir, cmd_tx)))),
     ) {
-        eprintln!("[AegisQRO] Error iniciando UI nativa: {err}");
+        eprintln!("[Apolo] Error iniciando UI nativa: {err}");
     }
 }

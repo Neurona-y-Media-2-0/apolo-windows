@@ -1,10 +1,10 @@
-# Task Checklist: AegisQRO Windows (`aegisqro-windows`)
+# Task Checklist: Apolo Windows (`apolo-windows`)
 
 Basado en [docs/SPEC-windows-app.md](../docs/SPEC-windows-app.md) y [tasks/plan.md](./plan.md).
 
 ## Phase 1: Foundation
 
-- [x] **Task 1: Scaffold `aegisqro-windows` crate + Wire Contracts, Homograph Engine & Offline Telemetry**
+- [x] **Task 1: Scaffold `apolo-windows` crate + Wire Contracts, Homograph Engine & Offline Telemetry**
   - **Files:** `Cargo.toml`, `src/lib.rs`, `src/contracts.rs`, `src/homograph.rs`, `src/telemetry.rs`, `src/main.rs`
   - **Verification:** `cargo test` pasa contratos JSON, detección homógrafa, validación de política y cola offline con servidor TCP local.
 

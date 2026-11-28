@@ -1,8 +1,8 @@
 [package]
-name = "aegisqro-windows"
+name = "apolo-windows"
 version = "0.1.0"
 edition = "2021"
-description = "AegisQRO Native Windows Endpoint Protection System"
+description = "Apolo Native Windows Endpoint Protection System"
 
 [dependencies]
 eframe = "0.29"

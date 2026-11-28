@@ -92,7 +92,7 @@ pub fn generate_wsb_xml_for_target(
         )
     } else {
         format!(
-            r#""{GUEST_SHARE_DIR}\aegisqro-windows.exe" --guest-monitor "{GUEST_SHARE_DIR}\{quarantined_filename}""#
+            r#""{GUEST_SHARE_DIR}\apolo-windows.exe" --guest-monitor "{GUEST_SHARE_DIR}\{quarantined_filename}""#
         )
     };
 
@@ -211,7 +211,7 @@ pub fn execute_or_simulate_sandbox(
 
     if !is_pdf && !simulate_only {
         if let Ok(exe_path) = std::env::current_exe() {
-            let _ = fs::copy(exe_path, quarantine_root.join("aegisqro-windows.exe"));
+            let _ = fs::copy(exe_path, quarantine_root.join("apolo-windows.exe"));
         }
     }
 
@@ -329,19 +329,19 @@ pub fn inspect_and_sanitize_pdf_bytes(
     let mut bytes = fs::read(src_path)?;
     let mut indicators = Vec::new();
 
-    if replace_all_exact(&mut bytes, b"/JavaScript", b"/AegisDisJS") > 0 {
+    if replace_all_exact(&mut bytes, b"/JavaScript", b"/ApoloDisJS") > 0 {
         indicators.push("/JavaScript (codigo JS embebido)".to_string());
     }
-    if replace_all_exact(&mut bytes, b"/OpenAction", b"/AegisDisOA") > 0 {
+    if replace_all_exact(&mut bytes, b"/OpenAction", b"/ApoloDisOA") > 0 {
         indicators.push("/OpenAction (accion automatica al abrir)".to_string());
     }
     if replace_all_exact(&mut bytes, b"/Launch", b"/NoLnch") > 0 {
         indicators.push("/Launch (ejecucion de comando externo)".to_string());
     }
-    if replace_all_exact(&mut bytes, b"/EmbeddedFile", b"/AegisDisFile") > 0 {
+    if replace_all_exact(&mut bytes, b"/EmbeddedFile", b"/ApoloDisFile") > 0 {
         indicators.push("/EmbeddedFile (adjunto oculto)".to_string());
     }
-    if replace_all_exact(&mut bytes, b"/RichMedia", b"/AegisDisR") > 0 {
+    if replace_all_exact(&mut bytes, b"/RichMedia", b"/ApoloDisR") > 0 {
         indicators.push("/RichMedia (objeto multimedia activo)".to_string());
     }
     if replace_short_token_with_delim(&mut bytes, b"/JS", b"/No") > 0 {
@@ -583,7 +583,7 @@ mod tests {
 
     #[test]
     fn generates_distinct_readonly_no_net_wsb_for_pdf_and_exe() {
-        let qdir = Path::new(r"C:\Users\Test\AppData\Local\AegisQRO\Quarantine");
+        let qdir = Path::new(r"C:\Users\Test\AppData\Local\Apolo\Quarantine");
         let pdf_wsb = generate_wsb_xml_for_target(qdir, "123_contrato.pdf", true);
         assert!(pdf_wsb.contains("<Networking>Disable</Networking>"));
         assert!(pdf_wsb.contains("<ReadOnly>true</ReadOnly>"));
@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn quarantines_and_simulates_sandbox_for_pdf_and_exe() {
-        let base = env::temp_dir().join(format!("aegis_sbx_test_{}", std::process::id()));
+        let base = env::temp_dir().join(format!("apolo_sbx_test_{}", std::process::id()));
         let downloads = base.join("downloads");
         let quarantine = base.join("quarantine");
         let _ = fs::remove_dir_all(&base);
@@ -631,7 +631,7 @@ mod tests {
 
     #[test]
     fn allows_clean_files_in_downloads_and_sanitizes_or_isolates_threats() {
-        let base = env::temp_dir().join(format!("aegis_sbx_eval_{}", std::process::id()));
+        let base = env::temp_dir().join(format!("apolo_sbx_eval_{}", std::process::id()));
         let downloads = base.join("downloads");
         let quarantine = base.join("quarantine");
         let _ = fs::remove_dir_all(&base);

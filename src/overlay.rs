@@ -201,8 +201,8 @@ pub fn init_overlay_window(
         });
     });
 
-    let class_name = to_wide("AegisQRO_ScreenAlertOverlay");
-    let title = to_wide("AegisQRO Alerta");
+    let class_name = to_wide("Apolo_ScreenAlertOverlay");
+    let title = to_wide("Apolo Alerta");
 
     unsafe {
         let h_instance = GetModuleHandleW(ptr::null());
@@ -280,7 +280,7 @@ unsafe fn paint_overlay(hwnd: HWND) {
         .and_then(|g| g.clone())
         .unwrap_or(OverlayPayload {
             guard_label: "Protección Activa".into(),
-            title: "Amenaza bloqueada por AegisQRO".into(),
+            title: "Amenaza bloqueada por Apolo".into(),
             detail: "Se detuvo una actividad sospechosa en tu equipo Windows.".into(),
             action_taken: "BLOCKED".into(),
         });
@@ -386,20 +386,20 @@ unsafe fn paint_overlay(hwnd: HWND) {
         font_face.as_ptr(),
     );
 
-    // Píldora roja suave "AEGISQRO ALERTA"
+    // Píldora roja suave "APOLO ALERTA"
     let ob = SelectObject(hdc, soft_red_brush);
     let op = SelectObject(hdc, soft_red_pen);
-    RoundRect(hdc, 84, 16, 208, 38, 22, 22);
+    RoundRect(hdc, 84, 16, 196, 38, 22, 22);
     SelectObject(hdc, op);
     SelectObject(hdc, ob);
 
     draw_text_line(
         hdc,
-        "AEGISQRO ALERTA",
+        "APOLO ALERTA",
         RECT {
             left: 84,
             top: 16,
-            right: 208,
+            right: 196,
             bottom: 38,
         },
         badge_font,
@@ -411,7 +411,7 @@ unsafe fn paint_overlay(hwnd: HWND) {
         hdc,
         &payload.guard_label.to_ascii_uppercase(),
         RECT {
-            left: 216,
+            left: 204,
             top: 16,
             right: 506,
             bottom: 38,

@@ -382,7 +382,7 @@ pub fn spawn_guard_worker(
                         }
                     }
                     WorkerCommand::DemoSandboxExe => {
-                        let demo_dir = env::temp_dir().join("aegisqro_demo_samples");
+                        let demo_dir = env::temp_dir().join("apolo_demo_samples");
                         let _ = fs::create_dir_all(&demo_dir);
                         let exe_sample = demo_dir.join("factura_noviembre.exe");
                         let _ = fs::write(&exe_sample, vec![0x4Du8; 245760]);
@@ -395,7 +395,7 @@ pub fn spawn_guard_worker(
                         );
                     }
                     WorkerCommand::DemoSandboxPdf => {
-                        let demo_dir = env::temp_dir().join("aegisqro_demo_samples");
+                        let demo_dir = env::temp_dir().join("apolo_demo_samples");
                         let _ = fs::create_dir_all(&demo_dir);
                         let pdf_sample = demo_dir.join("estado_cuenta.pdf");
                         let _ = fs::write(
@@ -782,9 +782,9 @@ pub fn sync_main_thread_tray() {
                 };
                 let _ = entry.tray.set_icon(Some(icon));
                 let tip = if has_unread {
-                    "AegisQRO Windows — ¡Amenaza detenida!"
+                    "Apolo Windows — ¡Amenaza detenida!"
                 } else {
-                    "AegisQRO Windows — Entorno Seguro"
+                    "Apolo Windows — Entorno Seguro"
                 };
                 let _ = entry.tray.set_tooltip(Some(tip));
             }
@@ -825,7 +825,7 @@ pub fn restore_and_focus_window(hwnd_raw: isize, egui_ctx: &egui::Context) {
     egui_ctx.request_repaint();
 }
 
-pub struct AegisWindowsApp {
+pub struct ApoloWindowsApp {
     state: Arc<Mutex<SharedAppState>>,
     data_dir: PathBuf,
     cmd_tx: Sender<WorkerCommand>,
@@ -841,7 +841,7 @@ pub struct AegisWindowsApp {
     allow_quit: Arc<AtomicBool>,
 }
 
-impl AegisWindowsApp {
+impl ApoloWindowsApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         state: Arc<Mutex<SharedAppState>>,
@@ -873,15 +873,15 @@ impl AegisWindowsApp {
         let safe_window_icon = load_egui_icon(SAFE_ICON_128_BYTES);
         let alert_window_icon = load_egui_icon(ALERT_ICON_128_BYTES);
         let safe_shield_tex =
-            load_egui_texture(&cc.egui_ctx, "aegis_safe_shield", SAFE_ICON_128_BYTES);
+            load_egui_texture(&cc.egui_ctx, "apolo_safe_shield", SAFE_ICON_128_BYTES);
         let alert_shield_tex =
-            load_egui_texture(&cc.egui_ctx, "aegis_alert_shield", ALERT_ICON_128_BYTES);
+            load_egui_texture(&cc.egui_ctx, "apolo_alert_shield", ALERT_ICON_128_BYTES);
 
         let menu = Menu::new();
-        let open_item = MenuItem::new("Abrir Panel AegisQRO", true, None);
+        let open_item = MenuItem::new("Abrir Panel Apolo", true, None);
         let ack_item = MenuItem::new("Marcar como revisado (escudo verde)", true, None);
         let sep = PredefinedMenuItem::separator();
-        let quit_item = MenuItem::new("Salir de AegisQRO", true, None);
+        let quit_item = MenuItem::new("Salir de Apolo", true, None);
         let _ = menu.append_items(&[&open_item, &ack_item, &sep, &quit_item]);
 
         let open_id = open_item.id().clone();
@@ -891,7 +891,7 @@ impl AegisWindowsApp {
         if let Ok(tray) = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
-            .with_tooltip("AegisQRO Windows — Entorno Seguro")
+            .with_tooltip("Apolo Windows — Entorno Seguro")
             .with_icon(safe_tray_icon.clone())
             .build()
         {
@@ -1011,7 +1011,7 @@ impl AegisWindowsApp {
     }
 }
 
-impl AegisWindowsApp {
+impl ApoloWindowsApp {
     #[allow(clippy::too_many_arguments)]
     fn render_guard_card(
         &mut self,
@@ -1528,7 +1528,7 @@ impl AegisWindowsApp {
     }
 }
 
-impl eframe::App for AegisWindowsApp {
+impl eframe::App for ApoloWindowsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(400));
         self.sync_window_and_tray_icon(ctx);
@@ -1556,7 +1556,7 @@ impl eframe::App for AegisWindowsApp {
         };
 
         // 1. Barra lateral izquierda minimalista estilo Centro de Protección McAfee × Apple
-        egui::SidePanel::left("aegis_rail")
+        egui::SidePanel::left("apolo_rail")
             .exact_width(60.0)
             .resizable(false)
             .frame(
@@ -1592,7 +1592,7 @@ impl eframe::App for AegisWindowsApp {
                 });
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                    if rail_icon_button(ui, "exit", "Salir de AegisQRO", false, None) {
+                    if rail_icon_button(ui, "exit", "Salir de Apolo", false, None) {
                         self.allow_quit.store(true, Ordering::SeqCst);
                         let _ = self.cmd_tx.send(WorkerCommand::Shutdown);
                         crate::overlay::destroy_overlay_window();
@@ -1631,7 +1631,7 @@ impl eframe::App for AegisWindowsApp {
             });
 
         // 2. Cabecera blanca amplia de bienvenida (sin barra negra)
-        let hdr_resp = egui::TopBottomPanel::top("aegis_welcome_header")
+        let hdr_resp = egui::TopBottomPanel::top("apolo_welcome_header")
             .frame(
                 egui::Frame::none()
                     .fill(C_CARD_BG)
@@ -1647,7 +1647,7 @@ impl eframe::App for AegisWindowsApp {
                     ui.image((shield_tex_id, egui::vec2(24.0, 24.0)));
                     ui.add_space(4.0);
                     ui.label(
-                        egui::RichText::new("AegisQRO")
+                        egui::RichText::new("Apolo")
                             .size(16.0)
                             .strong()
                             .color(C_TEXT_PRIMARY),
@@ -1698,7 +1698,7 @@ impl eframe::App for AegisWindowsApp {
                             )
                         } else {
                             (
-                                "Te damos la bienvenida al Centro de protección de AegisQRO",
+                                "Te damos la bienvenida al Centro de protección de Apolo",
                                 "Tu equipo está protegido en tiempo real contra fraudes, intrusiones y archivos peligrosos.".to_string(),
                                 C_TEXT_SECONDARY,
                             )
@@ -1734,7 +1734,7 @@ impl eframe::App for AegisWindowsApp {
         let hdr_rect = hdr_resp.response.rect;
         ctx.layer_painter(egui::LayerId::new(
             egui::Order::Background,
-            egui::Id::new("aegis_header_divider"),
+            egui::Id::new("apolo_header_divider"),
         ))
         .hline(
             hdr_rect.x_range(),
@@ -1810,7 +1810,7 @@ pub fn build_demo_cli_report(telemetry: &TelemetryClient) -> Result<serde_json::
         .ok_or("Privacy guard did not trigger")?;
     let priv_synced = telemetry.send_browser_event(&priv_evt);
 
-    let demo_dir = env::temp_dir().join(format!("aegisqro_cli_demo_{}", std::process::id()));
+    let demo_dir = env::temp_dir().join(format!("apolo_cli_demo_{}", std::process::id()));
     let quarantine = demo_dir.join("Quarantine");
     let _ = fs::create_dir_all(&demo_dir);
 
@@ -1895,7 +1895,7 @@ mod tests {
     #[test]
     fn restore_and_focus_window_unhides_hidden_win32_window() {
         let class_name: Vec<u16> = "STATIC\0".encode_utf16().collect();
-        let title: Vec<u16> = "AegisTestHidden\0".encode_utf16().collect();
+        let title: Vec<u16> = "ApoloTestHidden\0".encode_utf16().collect();
         let hwnd = unsafe {
             CreateWindowExW(
                 0,

@@ -35,8 +35,8 @@ fn main() {
         let png32 = fs::read("assets/icon-safe-32.png").expect("read assets/icon-safe-32.png");
         let png128 = fs::read("assets/icon-safe-128.png").expect("read assets/icon-safe-128.png");
         let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-        let ico_path = out_dir.join("aegisqro.ico");
-        fs::write(&ico_path, build_ico(&png32, &png128)).expect("write aegisqro.ico");
+        let ico_path = out_dir.join("apolo.ico");
+        fs::write(&ico_path, build_ico(&png32, &png128)).expect("write apolo.ico");
 
         let mut res = winresource::WindowsResource::new();
         res.set_icon(ico_path.to_str().expect("ico path"));

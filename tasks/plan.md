@@ -1,4 +1,4 @@
-# Implementation Plan: AegisQRO Windows (`aegisqro-windows`)
+# Implementation Plan: Apolo Windows (`apolo-windows`)
 
 ## Overview
 Repositorio independiente en [C:\Users\Rogue\AegisQRO-Windows](file:///C:/Users/Rogue/AegisQRO-Windows) para la aplicación nativa en Rust (`eframe`/`egui` + `tray-icon`, sin WebView) que protege endpoints Windows en modo usuario contra comandos ClickFix/terminal, accesos no autorizados de cámara/micrófono, enlaces maliciosos en apps de correo/mensajería y apertura riesgosa de `.exe` y `.pdf` mediante cuarentena y Windows Sandbox aislado, sincronizando políticas y telemetría UEBA con AWS (`54.146.211.248:8080`).
@@ -6,7 +6,7 @@ Repositorio independiente en [C:\Users\Rogue\AegisQRO-Windows](file:///C:/Users/
 ## Dependency Graph
 
 ```text
-Cargo.toml (aegisqro-windows)
+Cargo.toml (apolo-windows)
         │
         └── Task 1: contracts + homograph + telemetry (GET /v1/policy, POST telemetry/sandbox, cola offline)
                 │
@@ -21,7 +21,7 @@ Cargo.toml (aegisqro-windows)
 ## Task List
 
 ### Phase 1: Foundation
-- [ ] Task 1: Scaffold `aegisqro-windows` crate + Wire Contracts, Homograph Engine & Offline Telemetry (`policy-telemetry`)
+- [ ] Task 1: Scaffold `apolo-windows` crate + Wire Contracts, Homograph Engine & Offline Telemetry (`policy-telemetry`)
 - [ ] Task 2: Guardia de Terminal y Anti-ClickFix con bloqueo estricto (`guard-terminal`)
 - [ ] Task 3: Guardia de Cámara y Micrófono vía `ConsentStore` + sesión remota (`guard-privacy`)
 

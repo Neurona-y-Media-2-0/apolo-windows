@@ -28,7 +28,7 @@ pub struct AgentConfig {
 
 impl AgentConfig {
     pub fn from_env() -> Self {
-        let endpoints = match env::var("AEGIS_API_URL") {
+        let endpoints = match env::var("APOLO_API_URL").or_else(|_| env::var("AEGIS_API_URL")) {
             Ok(custom) if !custom.trim().is_empty() => vec![custom],
             _ => vec![
                 "http://54.146.211.248:8080/v1".to_string(),
@@ -41,11 +41,17 @@ impl AgentConfig {
 
         Self {
             api_endpoints: endpoints,
-            api_key: env::var("AEGIS_API_KEY")
+            api_key: env::var("APOLO_API_KEY")
+                .or_else(|_| env::var("AEGIS_API_KEY"))
+                // Token de equipo esperado por AWS xotla-server
                 .unwrap_or_else(|_| "aegis-qro-team-token-2026".to_string()),
-            employee_id: env::var("AEGIS_EMPLOYEE_ID").unwrap_or_else(|_| "emp_042".to_string()),
-            device_id: env::var("AEGIS_DEVICE_ID").unwrap_or_else(|_| "win_qro_01".to_string()),
-            data_dir: local_app_data.join("AegisQRO"),
+            employee_id: env::var("APOLO_EMPLOYEE_ID")
+                .or_else(|_| env::var("AEGIS_EMPLOYEE_ID"))
+                .unwrap_or_else(|_| "emp_042".to_string()),
+            device_id: env::var("APOLO_DEVICE_ID")
+                .or_else(|_| env::var("AEGIS_DEVICE_ID"))
+                .unwrap_or_else(|_| "win_qro_01".to_string()),
+            data_dir: local_app_data.join("Apolo"),
         }
     }
 }
@@ -254,7 +260,7 @@ mod tests {
 
     #[test]
     fn offline_queue_persists_and_flushes_against_tcp_server() {
-        let temp_dir = env::temp_dir().join(format!("aegis_tel_test_{}", std::process::id()));
+        let temp_dir = env::temp_dir().join(format!("apolo_tel_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&temp_dir);
 
         // 1) Puerto cerrado: encola offline
@@ -313,7 +319,7 @@ mod tests {
                     paths.push(first_line.clone());
 
                     let body = if first_line.starts_with("GET /v1/policy") {
-                        r#"{"version":7,"trusted_download_hosts":["aegisqro.internal"],"protected_domains":["bbva.mx"],"dangerous_extensions":[".exe",".pdf"]}"#
+                        r#"{"version":7,"trusted_download_hosts":["apolo.internal"],"protected_domains":["bbva.mx"],"dangerous_extensions":[".exe",".pdf"]}"#
                     } else {
                         r#"{"status":"ok"}"#
                     };
