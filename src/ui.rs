@@ -139,6 +139,14 @@ impl SharedAppState {
             GuardKind::Sandbox => self.sandbox_blocks += 1,
         }
         self.status_banner = format!("{}: {}", alert.title, alert.action_taken);
+        if alert.unread {
+            crate::overlay::trigger_screen_alert(crate::overlay::OverlayPayload {
+                guard_label: alert.guard.label().to_string(),
+                title: alert.title.clone(),
+                detail: alert.detail.clone(),
+                action_taken: alert.action_taken.clone(),
+            });
+        }
         self.alerts.insert(0, alert);
         self.alerts.truncate(100);
         UNREAD_ALERT_ACTIVE.store(self.unread_count() > 0, Ordering::SeqCst);
@@ -150,6 +158,7 @@ impl SharedAppState {
         }
         self.status_banner = "Protección activa en tiempo real".into();
         UNREAD_ALERT_ACTIVE.store(false, Ordering::SeqCst);
+        crate::overlay::hide_overlay_window();
     }
 }
 
@@ -714,6 +723,19 @@ impl AegisWindowsApp {
         let cmd_menu = cmd_tx.clone();
         let ctx_menu = cc.egui_ctx.clone();
 
+        let ctx_overlay_open = cc.egui_ctx.clone();
+        let state_overlay_ack = Arc::clone(&state);
+        let ctx_overlay_ack = cc.egui_ctx.clone();
+        crate::overlay::init_overlay_window(
+            ALERT_ICON_128_BYTES,
+            Box::new(move || restore_and_focus_window(main_hwnd, &ctx_overlay_open)),
+            Box::new(move || {
+                state_overlay_ack.lock().unwrap().mark_all_read();
+                sync_main_thread_tray();
+                ctx_overlay_ack.request_repaint();
+            }),
+        );
+
         MenuEvent::set_event_handler(Some(move |evt: MenuEvent| {
             if evt.id() == &open_id {
                 restore_and_focus_window(main_hwnd, &ctx_menu);
@@ -724,6 +746,7 @@ impl AegisWindowsApp {
             } else if evt.id() == &quit_id {
                 allow_quit_menu.store(true, Ordering::SeqCst);
                 let _ = cmd_menu.send(WorkerCommand::Shutdown);
+                crate::overlay::destroy_overlay_window();
                 clear_main_thread_tray();
                 if main_hwnd != 0 && unsafe { IsWindowVisible(main_hwnd as HWND) == 0 } {
                     std::process::exit(0);
@@ -875,6 +898,7 @@ impl eframe::App for AegisWindowsApp {
                         if ui.button("Salir").clicked() {
                             self.allow_quit.store(true, Ordering::SeqCst);
                             let _ = self.cmd_tx.send(WorkerCommand::Shutdown);
+                            crate::overlay::destroy_overlay_window();
                             clear_main_thread_tray();
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
