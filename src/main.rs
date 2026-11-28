@@ -1,16 +1,20 @@
+#![windows_subsystem = "windows"]
+
 use aegisqro_windows::guards::sandbox::{
     build_sandbox_report, collect_sandbox_telemetry, compute_file_info,
     execute_or_simulate_sandbox, is_pdf_path,
 };
 use aegisqro_windows::telemetry::{AgentConfig, TelemetryClient};
 use aegisqro_windows::ui::{
-    build_demo_cli_report, load_preferences, spawn_guard_worker, AegisWindowsApp, SharedAppState,
+    build_demo_cli_report, load_egui_icon_safe, load_preferences, spawn_guard_worker,
+    AegisWindowsApp, SharedAppState,
 };
 use eframe::egui;
 use std::env;
 use std::path::Path;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -18,6 +22,9 @@ fn main() {
     let telemetry = Arc::new(TelemetryClient::new(cfg.clone()));
 
     if args.len() >= 2 {
+        unsafe {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
         match args[1].as_str() {
             "--guest-monitor" => {
                 let target = args
@@ -48,7 +55,7 @@ fn main() {
             "--scan-file" => {
                 let target = args
                     .get(2)
-                    .expect("Uso: aegisqro-windows --scan-file <ruta>");
+                    .expect("Uso: AegisQRO.exe --scan-file <ruta>");
                 let qdir = cfg.data_dir.join("Quarantine");
                 match execute_or_simulate_sandbox(
                     Path::new(target),
@@ -94,8 +101,9 @@ fn main() {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([980.0, 640.0])
-            .with_min_inner_size([760.0, 520.0])
+            .with_inner_size([980.0, 680.0])
+            .with_min_inner_size([760.0, 540.0])
+            .with_icon(load_egui_icon_safe())
             .with_title("AegisQRO Windows — Endpoint Protection"),
         ..Default::default()
     };
