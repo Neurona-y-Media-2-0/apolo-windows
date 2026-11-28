@@ -11,7 +11,9 @@ use crate::guards::terminal::{
 use crate::guards::{now_iso_utc, AlertRecord, GuardKind, ProtectedPids};
 use crate::telemetry::{AgentConfig, ConnectionState, TelemetryClient};
 use eframe::egui;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
@@ -19,13 +21,23 @@ use std::hash::{Hash, Hasher};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use sysinfo::System;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon as TrayIconImage, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{
+    Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow, SetTimer,
+    ShowWindow, SW_RESTORE, SW_SHOW, WM_CLOSE,
+};
+
+static UNREAD_ALERT_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SAFE_ICON_32_BYTES: &[u8] = include_bytes!("../assets/icon-safe-32.png");
@@ -129,6 +141,15 @@ impl SharedAppState {
         self.status_banner = format!("{}: {}", alert.title, alert.action_taken);
         self.alerts.insert(0, alert);
         self.alerts.truncate(100);
+        UNREAD_ALERT_ACTIVE.store(self.unread_count() > 0, Ordering::SeqCst);
+    }
+
+    pub fn mark_all_read(&mut self) {
+        for a in &mut self.alerts {
+            a.unread = false;
+        }
+        self.status_banner = "Protección activa en tiempo real".into();
+        UNREAD_ALERT_ACTIVE.store(false, Ordering::SeqCst);
     }
 }
 
@@ -544,6 +565,73 @@ fn load_egui_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::Tex
     ctx.load_texture(name, color_img, egui::TextureOptions::LINEAR)
 }
 
+struct MainThreadTray {
+    tray: TrayIcon,
+    safe_icon: TrayIconImage,
+    alert_icon: TrayIconImage,
+    showing_alert: bool,
+}
+
+thread_local! {
+    static TRAY_SLOT: RefCell<Option<MainThreadTray>> = const { RefCell::new(None) };
+}
+
+pub fn sync_main_thread_tray() {
+    let has_unread = UNREAD_ALERT_ACTIVE.load(Ordering::Relaxed);
+    TRAY_SLOT.with(|slot| {
+        if let Some(entry) = slot.borrow_mut().as_mut() {
+            if entry.showing_alert != has_unread {
+                entry.showing_alert = has_unread;
+                let icon = if has_unread {
+                    entry.alert_icon.clone()
+                } else {
+                    entry.safe_icon.clone()
+                };
+                let _ = entry.tray.set_icon(Some(icon));
+                let tip = if has_unread {
+                    "AegisQRO Windows — ¡Amenaza detenida!"
+                } else {
+                    "AegisQRO Windows — Entorno Seguro"
+                };
+                let _ = entry.tray.set_tooltip(Some(tip));
+            }
+        }
+    });
+}
+
+fn clear_main_thread_tray() {
+    TRAY_SLOT.with(|slot| {
+        *slot.borrow_mut() = None;
+    });
+}
+
+unsafe extern "system" fn tray_sync_timer_proc(
+    _hwnd: HWND,
+    _msg: u32,
+    _id: usize,
+    _time: u32,
+) {
+    sync_main_thread_tray();
+}
+
+pub fn restore_and_focus_window(hwnd_raw: isize, egui_ctx: &egui::Context) {
+    if hwnd_raw != 0 {
+        let hwnd = hwnd_raw as HWND;
+        unsafe {
+            ShowWindow(hwnd, SW_SHOW);
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+    egui_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    egui_ctx.request_repaint();
+}
+
 pub struct AegisWindowsApp {
     state: Arc<Mutex<SharedAppState>>,
     data_dir: PathBuf,
@@ -551,18 +639,13 @@ pub struct AegisWindowsApp {
     tab: ActiveTab,
     whitelist_input: String,
     manual_file_path: String,
-    tray_icon: Option<TrayIcon>,
-    safe_tray_icon: TrayIconImage,
-    alert_tray_icon: TrayIconImage,
+    _menu_items: (MenuItem, MenuItem, MenuItem),
     safe_window_icon: Arc<egui::IconData>,
     alert_window_icon: Arc<egui::IconData>,
     safe_shield_tex: egui::TextureHandle,
     alert_shield_tex: egui::TextureHandle,
-    tray_showing_alert: bool,
-    open_item_id: Option<tray_icon::menu::MenuId>,
-    ack_item_id: Option<tray_icon::menu::MenuId>,
-    quit_item_id: Option<tray_icon::menu::MenuId>,
-    allow_quit: bool,
+    window_showing_alert: bool,
+    allow_quit: Arc<AtomicBool>,
 }
 
 impl AegisWindowsApp {
@@ -576,6 +659,14 @@ impl AegisWindowsApp {
         visuals.panel_fill = egui::Color32::from_rgb(245, 245, 247);
         visuals.window_fill = egui::Color32::from_rgb(255, 255, 255);
         cc.egui_ctx.set_visuals(visuals);
+
+        let main_hwnd: isize = match cc.window_handle() {
+            Ok(wh) => match wh.as_raw() {
+                RawWindowHandle::Win32(w) => w.hwnd.get(),
+                _ => 0,
+            },
+            Err(_) => 0,
+        };
 
         let safe_tray_icon = load_tray_icon(SAFE_ICON_32_BYTES);
         let alert_tray_icon = load_tray_icon(ALERT_ICON_32_BYTES);
@@ -593,12 +684,75 @@ impl AegisWindowsApp {
         let quit_item = MenuItem::new("Salir de AegisQRO", true, None);
         let _ = menu.append_items(&[&open_item, &ack_item, &sep, &quit_item]);
 
-        let tray_icon = TrayIconBuilder::new()
+        let open_id = open_item.id().clone();
+        let ack_id = ack_item.id().clone();
+        let quit_id = quit_item.id().clone();
+
+        if let Ok(tray) = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
             .with_tooltip("AegisQRO Windows — Entorno Seguro")
             .with_icon(safe_tray_icon.clone())
             .build()
-            .ok();
+        {
+            TRAY_SLOT.with(|slot| {
+                *slot.borrow_mut() = Some(MainThreadTray {
+                    tray,
+                    safe_icon: safe_tray_icon,
+                    alert_icon: alert_tray_icon,
+                    showing_alert: false,
+                });
+            });
+            unsafe {
+                SetTimer(std::ptr::null_mut(), 0, 500, Some(tray_sync_timer_proc));
+            }
+        }
+
+        let allow_quit = Arc::new(AtomicBool::new(false));
+        let allow_quit_menu = Arc::clone(&allow_quit);
+        let state_menu = Arc::clone(&state);
+        let cmd_menu = cmd_tx.clone();
+        let ctx_menu = cc.egui_ctx.clone();
+
+        MenuEvent::set_event_handler(Some(move |evt: MenuEvent| {
+            if evt.id() == &open_id {
+                restore_and_focus_window(main_hwnd, &ctx_menu);
+            } else if evt.id() == &ack_id {
+                state_menu.lock().unwrap().mark_all_read();
+                sync_main_thread_tray();
+                ctx_menu.request_repaint();
+            } else if evt.id() == &quit_id {
+                allow_quit_menu.store(true, Ordering::SeqCst);
+                let _ = cmd_menu.send(WorkerCommand::Shutdown);
+                clear_main_thread_tray();
+                if main_hwnd != 0 && unsafe { IsWindowVisible(main_hwnd as HWND) == 0 } {
+                    std::process::exit(0);
+                }
+                if main_hwnd != 0 {
+                    unsafe {
+                        let _ = PostMessageW(main_hwnd as HWND, WM_CLOSE, 0, 0);
+                    }
+                }
+                ctx_menu.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }));
+
+        let ctx_tray = cc.egui_ctx.clone();
+        TrayIconEvent::set_event_handler(Some(move |evt: TrayIconEvent| {
+            if matches!(
+                evt,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } | TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                }
+            ) {
+                restore_and_focus_window(main_hwnd, &ctx_tray);
+            }
+        }));
 
         Self {
             state,
@@ -607,18 +761,13 @@ impl AegisWindowsApp {
             tab: ActiveTab::Alerts,
             whitelist_input: String::new(),
             manual_file_path: String::new(),
-            tray_icon,
-            safe_tray_icon,
-            alert_tray_icon,
+            _menu_items: (open_item, ack_item, quit_item),
             safe_window_icon,
             alert_window_icon,
             safe_shield_tex,
             alert_shield_tex,
-            tray_showing_alert: false,
-            open_item_id: Some(open_item.id().clone()),
-            ack_item_id: Some(ack_item.id().clone()),
-            quit_item_id: Some(quit_item.id().clone()),
-            allow_quit: false,
+            window_showing_alert: false,
+            allow_quit,
         }
     }
 
@@ -633,63 +782,17 @@ impl AegisWindowsApp {
         );
     }
 
-    fn handle_tray_events(&mut self, ctx: &egui::Context) {
-        while let Ok(evt) = MenuEvent::receiver().try_recv() {
-            if self.open_item_id.as_ref() == Some(evt.id()) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            } else if self.ack_item_id.as_ref() == Some(evt.id()) {
-                let mut s = self.state.lock().unwrap();
-                for a in &mut s.alerts {
-                    a.unread = false;
-                }
-            } else if self.quit_item_id.as_ref() == Some(evt.id()) {
-                self.allow_quit = true;
-                let _ = self.cmd_tx.send(WorkerCommand::Shutdown);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        }
-
-        while let Ok(evt) = TrayIconEvent::receiver().try_recv() {
-            if matches!(
-                evt,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    ..
-                } | TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                }
-            ) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
-        }
-
+    fn sync_window_and_tray_icon(&mut self, ctx: &egui::Context) {
+        sync_main_thread_tray();
         let has_unread = self.state.lock().unwrap().unread_count() > 0;
-        if has_unread != self.tray_showing_alert {
-            self.tray_showing_alert = has_unread;
+        if has_unread != self.window_showing_alert {
+            self.window_showing_alert = has_unread;
             let win_icon = if has_unread {
                 Arc::clone(&self.alert_window_icon)
             } else {
                 Arc::clone(&self.safe_window_icon)
             };
             ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(win_icon)));
-
-            if let Some(tray) = &self.tray_icon {
-                let icon = if has_unread {
-                    self.alert_tray_icon.clone()
-                } else {
-                    self.safe_tray_icon.clone()
-                };
-                let _ = tray.set_icon(Some(icon));
-                let tip = if has_unread {
-                    "AegisQRO Windows — ¡Amenaza detenida!"
-                } else {
-                    "AegisQRO Windows — Entorno Seguro"
-                };
-                let _ = tray.set_tooltip(Some(tip));
-            }
         }
     }
 }
@@ -697,9 +800,10 @@ impl AegisWindowsApp {
 impl eframe::App for AegisWindowsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(400));
-        self.handle_tray_events(ctx);
+        self.sync_window_and_tray_icon(ctx);
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_quit {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_quit.load(Ordering::SeqCst)
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
@@ -769,8 +873,9 @@ impl eframe::App for AegisWindowsApp {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Salir").clicked() {
-                            self.allow_quit = true;
+                            self.allow_quit.store(true, Ordering::SeqCst);
                             let _ = self.cmd_tx.send(WorkerCommand::Shutdown);
+                            clear_main_thread_tray();
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         if ui.button("Sincronizar TI").clicked() {
@@ -867,11 +972,8 @@ impl eframe::App for AegisWindowsApp {
                                 .fill(egui::Color32::from_rgb(218, 41, 28))
                                 .rounding(10.0);
                                 if ui.add(ack_btn).clicked() {
-                                    let mut s = self.state.lock().unwrap();
-                                    for a in &mut s.alerts {
-                                        a.unread = false;
-                                    }
-                                    s.status_banner = "Protección activa en tiempo real".into();
+                                    self.state.lock().unwrap().mark_all_read();
+                                    sync_main_thread_tray();
                                 }
                             });
                         }
@@ -1164,3 +1266,71 @@ pub fn build_demo_cli_report(telemetry: &TelemetryClient) -> Result<serde_json::
 
 #[allow(dead_code)]
 fn _assert_report_type(_: &WindowsSandboxReport) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_OVERLAPPED,
+    };
+
+    #[test]
+    fn mark_all_read_clears_unread_flag_and_atomic() {
+        let cfg = AgentConfig {
+            api_endpoints: vec!["http://127.0.0.1:18099/v1".into()],
+            api_key: "k".into(),
+            employee_id: "emp_042".into(),
+            device_id: "win_qro_01".into(),
+            data_dir: env::temp_dir(),
+        };
+        let mut state = SharedAppState::new(&cfg, LocalPreferences::default());
+        state.push_alert(AlertRecord {
+            id: "1".into(),
+            timestamp: now_iso_utc(),
+            guard: GuardKind::Terminal,
+            event_type: "CLICKFIX_TERMINAL_BLOCKED".into(),
+            title: "Test".into(),
+            detail: "Detail".into(),
+            action_taken: "BLOCKED".into(),
+            synced: false,
+            unread: true,
+        });
+        assert!(UNREAD_ALERT_ACTIVE.load(Ordering::SeqCst));
+        assert_eq!(state.unread_count(), 1);
+
+        state.mark_all_read();
+        assert_eq!(state.unread_count(), 0);
+        assert!(!UNREAD_ALERT_ACTIVE.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn restore_and_focus_window_unhides_hidden_win32_window() {
+        let class_name: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let title: Vec<u16> = "AegisTestHidden\0".encode_utf16().collect();
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPED,
+                0,
+                0,
+                100,
+                100,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
+
+        restore_and_focus_window(hwnd as isize, &egui::Context::default());
+        assert_ne!(unsafe { IsWindowVisible(hwnd) }, 0);
+
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+    }
+}

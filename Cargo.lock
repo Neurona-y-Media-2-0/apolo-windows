@@ -124,6 +124,7 @@ dependencies = [
  "idna",
  "image",
  "notify",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sha2",

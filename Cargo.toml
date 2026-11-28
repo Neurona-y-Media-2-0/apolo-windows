@@ -10,6 +10,7 @@ tray-icon = "0.19"
 image = { version = "0.25", default-features = false, features = ["png"] }
 arboard = "3.4"
 winreg = "0.52"
+raw-window-handle = "0.6"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_System_Console",
