@@ -24,6 +24,11 @@ pub fn is_pdf_path(path: &Path) -> bool {
 }
 
 pub fn is_sandbox_target(path: &Path, dangerous_extensions: &[String]) -> bool {
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        if name.to_ascii_lowercase().ends_with("_sanitized.pdf") {
+            return false;
+        }
+    }
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
@@ -264,6 +269,276 @@ pub fn execute_or_simulate_sandbox(
     Ok((alert, report, wsb_path))
 }
 
+#[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
+pub enum SandboxEvaluation {
+    CleanAllowed {
+        filename: String,
+        is_pdf: bool,
+    },
+    ThreatIsolated {
+        alert: AlertRecord,
+        report: WindowsSandboxReport,
+        wsb_path: PathBuf,
+    },
+}
+
+fn is_pdf_delim(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'(' | b'<' | b'[' | b'/')
+}
+
+fn replace_all_exact(buf: &mut [u8], needle: &[u8], replacement: &[u8]) -> usize {
+    if needle.len() != replacement.len() || needle.is_empty() || buf.len() < needle.len() {
+        return 0;
+    }
+    let mut count = 0;
+    let mut i = 0;
+    while i + needle.len() <= buf.len() {
+        if &buf[i..i + needle.len()] == needle {
+            buf[i..i + needle.len()].copy_from_slice(replacement);
+            count += 1;
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    count
+}
+
+fn replace_short_token_with_delim(buf: &mut [u8], token: &[u8], replacement: &[u8]) -> usize {
+    if token.len() != replacement.len() || buf.len() <= token.len() {
+        return 0;
+    }
+    let mut count = 0;
+    let mut i = 0;
+    while i + token.len() < buf.len() {
+        if &buf[i..i + token.len()] == token && is_pdf_delim(buf[i + token.len()]) {
+            buf[i..i + token.len()].copy_from_slice(replacement);
+            count += 1;
+            i += token.len() + 1;
+        } else {
+            i += 1;
+        }
+    }
+    count
+}
+
+pub fn inspect_and_sanitize_pdf_bytes(
+    src_path: &Path,
+) -> Result<Option<(Vec<String>, PathBuf)>, std::io::Error> {
+    let mut bytes = fs::read(src_path)?;
+    let mut indicators = Vec::new();
+
+    if replace_all_exact(&mut bytes, b"/JavaScript", b"/AegisDisJS") > 0 {
+        indicators.push("/JavaScript (codigo JS embebido)".to_string());
+    }
+    if replace_all_exact(&mut bytes, b"/OpenAction", b"/AegisDisOA") > 0 {
+        indicators.push("/OpenAction (accion automatica al abrir)".to_string());
+    }
+    if replace_all_exact(&mut bytes, b"/Launch", b"/NoLnch") > 0 {
+        indicators.push("/Launch (ejecucion de comando externo)".to_string());
+    }
+    if replace_all_exact(&mut bytes, b"/EmbeddedFile", b"/AegisDisFile") > 0 {
+        indicators.push("/EmbeddedFile (adjunto oculto)".to_string());
+    }
+    if replace_all_exact(&mut bytes, b"/RichMedia", b"/AegisDisR") > 0 {
+        indicators.push("/RichMedia (objeto multimedia activo)".to_string());
+    }
+    if replace_short_token_with_delim(&mut bytes, b"/JS", b"/No") > 0 {
+        indicators.push("/JS (script activo)".to_string());
+    }
+    if replace_short_token_with_delim(&mut bytes, b"/AA", b"/No") > 0 {
+        indicators.push("/AA (accion automatica adicional)".to_string());
+    }
+    if bytes
+        .windows(b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE".len())
+        .any(|w| w == b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE")
+    {
+        indicators.push("EICAR-STANDARD-ANTIVIRUS-TEST-FILE".to_string());
+    }
+
+    if indicators.is_empty() {
+        return Ok(None);
+    }
+
+    let parent = src_path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("documento");
+    let sanitized_path = parent.join(format!("{stem}_sanitized.pdf"));
+    fs::write(&sanitized_path, &bytes)?;
+    Ok(Some((indicators, sanitized_path)))
+}
+
+pub fn scan_executable_threats(src_path: &Path) -> Vec<String> {
+    let mut indicators = Vec::new();
+    let filename = src_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if filename.contains("factura_noviembre") || filename.contains("eicar") {
+        indicators.push("Muestra ejecutables sospechosa (Demo/EICAR)".to_string());
+    }
+
+    let Ok(bytes) = fs::read(src_path) else {
+        return indicators;
+    };
+
+    if !bytes.is_empty() && bytes.iter().take(64).all(|&b| b == 0x4D) {
+        indicators.push("Payload ejecutable simulado (0x4D MZ dummy)".to_string());
+    }
+
+    let ascii: String = bytes
+        .iter()
+        .filter(|&&b| b != 0)
+        .map(|&b| {
+            if b.is_ascii_graphic() || b == b' ' {
+                (b as char).to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect();
+
+    let checks = [
+        ("powershell", "Invocacion de PowerShell"),
+        ("-enc", "Payload codificado PowerShell -enc"),
+        ("malicious-payload", "Firma de payload malicioso"),
+        ("185.220.101.4", "Conexion a IP C2 conocida"),
+        (r"currentversion\run", "Persistencia en registro Run"),
+        ("urldownloadtofile", "Descarga oculta URLDownloadToFile"),
+        ("createremotethread", "Inyeccion CreateRemoteThread"),
+        ("virtualallocex", "Inyeccion de memoria VirtualAllocEx"),
+        ("avicap32", "Acceso a camara web (avicap32)"),
+        ("capcreatecapturewindow", "Captura de camara web"),
+        ("mfcreatedevicesource", "Captura MediaFoundation webcam"),
+        ("waveinopen", "Acceso a microfono (waveInOpen)"),
+        ("immdeviceenumerator", "Acceso a microfono (WASAPI)"),
+        ("iaudiocaptureclient", "Captura de audio (IAudioCaptureClient)"),
+        ("eicar-standard-antivirus-test-file", "Firma EICAR"),
+    ];
+
+    for (needle, label) in checks {
+        if ascii.contains(needle) {
+            indicators.push(label.to_string());
+        }
+    }
+    indicators
+}
+
+pub fn evaluate_download_in_sandbox(
+    src_path: &Path,
+    quarantine_root: &Path,
+    employee_id: &str,
+    device_id: &str,
+    simulate_only: bool,
+) -> Result<SandboxEvaluation, String> {
+    let filename = src_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("archivo")
+        .to_string();
+
+    if is_pdf_path(src_path) {
+        match inspect_and_sanitize_pdf_bytes(src_path) {
+            Ok(None) => {
+                // PDF limpio: no se mueve ni se interrumpe al usuario.
+                return Ok(SandboxEvaluation::CleanAllowed {
+                    filename,
+                    is_pdf: true,
+                });
+            }
+            Ok(Some((indicators, sanitized_path))) => {
+                let file_info = compute_file_info(src_path).unwrap_or(SandboxFileInfo {
+                    filename: filename.clone(),
+                    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                        .to_string(),
+                    size_bytes: 0,
+                });
+                let quarantined_path = quarantine_file(src_path, quarantine_root)
+                    .map_err(|e| format!("Error aislando PDF con script: {e}"))?;
+                let q_name = quarantined_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("sample.pdf");
+                let wsb_xml = generate_wsb_xml_for_target(quarantine_root, q_name, true);
+                let wsb_path = quarantine_root.join("run_sandbox.wsb");
+                let _ = fs::write(&wsb_path, wsb_xml);
+
+                let sanitized_name = sanitized_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("documento_sanitized.pdf")
+                    .to_string();
+
+                let telemetry = SandboxTelemetry {
+                    execution_time_ms: 45,
+                    spawned_processes: indicators.clone(),
+                    modified_registry_keys: Vec::new(),
+                    network_attempts: Vec::new(),
+                    files_created: vec![sanitized_path.display().to_string()],
+                };
+                let report = WindowsSandboxReport {
+                    employee_id: employee_id.to_string(),
+                    device_id: device_id.to_string(),
+                    timestamp: now_iso_utc(),
+                    file_info: file_info.clone(),
+                    sandbox_telemetry: telemetry,
+                    verdict: "MALICIOUS".to_string(),
+                    threat_score: 0.88,
+                };
+                let alert = AlertRecord {
+                    id: format!("sbx-pdf-{}", chrono::Utc::now().timestamp_millis()),
+                    timestamp: report.timestamp.clone(),
+                    guard: GuardKind::Sandbox,
+                    event_type: "SANDBOX_PDF_CDR_SANITIZED".to_string(),
+                    title: format!("PDF neutralizado en Sandbox ({})", file_info.filename),
+                    detail: format!(
+                        "Copia limpia lista en Descargas: {} | Removido: {}",
+                        sanitized_name,
+                        indicators.join(", ")
+                    ),
+                    action_taken: "CDR_SANITIZED_AND_ISOLATED".to_string(),
+                    synced: false,
+                    unread: true,
+                };
+                return Ok(SandboxEvaluation::ThreatIsolated {
+                    alert,
+                    report,
+                    wsb_path,
+                });
+            }
+            Err(e) => return Err(format!("Error inspeccionando PDF en Sandbox: {e}")),
+        }
+    }
+
+    let threats = scan_executable_threats(src_path);
+    if threats.is_empty() {
+        // Ejecutable sin firmas maliciosas: permanece en Descargas sin interrumpir al usuario.
+        return Ok(SandboxEvaluation::CleanAllowed {
+            filename,
+            is_pdf: false,
+        });
+    }
+
+    let (alert, mut report, wsb_path) =
+        execute_or_simulate_sandbox(src_path, quarantine_root, employee_id, device_id, simulate_only)?;
+    for t in threats {
+        let tag = format!("[SANDBOX] {t}");
+        if !report.sandbox_telemetry.spawned_processes.contains(&tag) {
+            report.sandbox_telemetry.spawned_processes.push(tag);
+        }
+    }
+    Ok(SandboxEvaluation::ThreatIsolated {
+        alert,
+        report,
+        wsb_path,
+    })
+}
+
 pub fn spawn_downloads_watcher(
     dir: PathBuf,
     tx: Sender<PathBuf>,
@@ -350,6 +625,50 @@ mod tests {
                 .unwrap();
         assert_eq!(exe_report.verdict, "MALICIOUS");
         assert!((exe_report.threat_score - 0.91).abs() < f64::EPSILON);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn allows_clean_files_in_downloads_and_sanitizes_or_isolates_threats() {
+        let base = env::temp_dir().join(format!("aegis_sbx_eval_{}", std::process::id()));
+        let downloads = base.join("downloads");
+        let quarantine = base.join("quarantine");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&downloads).unwrap();
+
+        // 1. PDF limpio se queda intacto en Descargas
+        let clean_pdf = downloads.join("01_Factura_SAT_Limpia.pdf");
+        fs::write(&clean_pdf, b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF").unwrap();
+        let res1 = evaluate_download_in_sandbox(&clean_pdf, &quarantine, "emp_042", "win_qro_01", true).unwrap();
+        assert!(matches!(res1, SandboxEvaluation::CleanAllowed { is_pdf: true, .. }));
+        assert!(clean_pdf.exists());
+
+        // 2. PDF con /OpenAction + /JavaScript se aisla y deja _sanitized.pdf en Descargas
+        let js_pdf = downloads.join("02_Factura_Trampa_JavaScript.pdf");
+        fs::write(
+            &js_pdf,
+            b"%PDF-1.4\n1 0 obj << /OpenAction 2 0 R >> endobj\n2 0 obj << /S /JavaScript /JS (app.alert(1)) >> endobj\n%%EOF",
+        )
+        .unwrap();
+        let res2 = evaluate_download_in_sandbox(&js_pdf, &quarantine, "emp_042", "win_qro_01", true).unwrap();
+        assert!(matches!(res2, SandboxEvaluation::ThreatIsolated { .. }));
+        assert!(!js_pdf.exists());
+        assert!(downloads.join("02_Factura_Trampa_JavaScript_sanitized.pdf").exists());
+
+        // 3. Ejecutable limpio se queda en Descargas
+        let clean_exe = downloads.join("instalador_herramienta.exe");
+        fs::write(&clean_exe, b"MZ-BENIGN-CORPORATE-TOOL-BINARY").unwrap();
+        let res3 = evaluate_download_in_sandbox(&clean_exe, &quarantine, "emp_042", "win_qro_01", true).unwrap();
+        assert!(matches!(res3, SandboxEvaluation::CleanAllowed { is_pdf: false, .. }));
+        assert!(clean_exe.exists());
+
+        // 4. Ejecutable con payload malicioso se aisla en Cuarentena
+        let bad_exe = downloads.join("factura_noviembre.exe");
+        fs::write(&bad_exe, b"MZ-PAYLOAD-powershell.exe -enc AAA").unwrap();
+        let res4 = evaluate_download_in_sandbox(&bad_exe, &quarantine, "emp_042", "win_qro_01", true).unwrap();
+        assert!(matches!(res4, SandboxEvaluation::ThreatIsolated { .. }));
+        assert!(!bad_exe.exists());
 
         let _ = fs::remove_dir_all(&base);
     }

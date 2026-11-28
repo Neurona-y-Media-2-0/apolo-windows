@@ -291,15 +291,24 @@ unsafe fn paint_overlay(hwnd: HWND) {
         right: BANNER_WIDTH,
         bottom: BANNER_HEIGHT,
     };
-    let bg_brush = CreateSolidBrush(colorref(20, 21, 24));
+    let bg_brush = CreateSolidBrush(colorref(255, 255, 255));
     FillRect(hdc, &full_rect, bg_brush);
 
-    let border_pen = CreatePen(PS_SOLID, 2, colorref(218, 41, 28));
+    let border_pen = CreatePen(PS_SOLID, 2, colorref(235, 196, 194));
     let old_brush = SelectObject(hdc, bg_brush);
     let old_pen = SelectObject(hdc, border_pen);
-    RoundRect(hdc, 1, 1, BANNER_WIDTH - 1, BANNER_HEIGHT - 1, 16, 16);
+    RoundRect(hdc, 1, 1, BANNER_WIDTH - 1, BANNER_HEIGHT - 1, 20, 20);
     SelectObject(hdc, old_pen);
     SelectObject(hdc, old_brush);
+
+    // Círculo rojo suave detrás del escudo
+    let soft_red_brush = CreateSolidBrush(colorref(255, 242, 241));
+    let soft_red_pen = CreatePen(PS_SOLID, 1, colorref(255, 224, 222));
+    let osb = SelectObject(hdc, soft_red_brush);
+    let osp = SelectObject(hdc, soft_red_pen);
+    RoundRect(hdc, 16, 28, 72, 84, 56, 56);
+    SelectObject(hdc, osp);
+    SelectObject(hdc, osb);
 
     // Escudo rojo 48x48
     OVERLAY_HANDLERS.with(|cell| {
@@ -377,12 +386,10 @@ unsafe fn paint_overlay(hwnd: HWND) {
         font_face.as_ptr(),
     );
 
-    // Badge rojo "AEGISQRO ALERTA"
-    let badge_brush = CreateSolidBrush(colorref(218, 41, 28));
-    let badge_pen = CreatePen(PS_SOLID, 1, colorref(218, 41, 28));
-    let ob = SelectObject(hdc, badge_brush);
-    let op = SelectObject(hdc, badge_pen);
-    RoundRect(hdc, 84, 16, 204, 38, 8, 8);
+    // Píldora roja suave "AEGISQRO ALERTA"
+    let ob = SelectObject(hdc, soft_red_brush);
+    let op = SelectObject(hdc, soft_red_pen);
+    RoundRect(hdc, 84, 16, 208, 38, 22, 22);
     SelectObject(hdc, op);
     SelectObject(hdc, ob);
 
@@ -392,11 +399,11 @@ unsafe fn paint_overlay(hwnd: HWND) {
         RECT {
             left: 84,
             top: 16,
-            right: 204,
+            right: 208,
             bottom: 38,
         },
         badge_font,
-        colorref(255, 255, 255),
+        colorref(255, 59, 48),
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
 
@@ -404,13 +411,13 @@ unsafe fn paint_overlay(hwnd: HWND) {
         hdc,
         &payload.guard_label.to_ascii_uppercase(),
         RECT {
-            left: 214,
+            left: 216,
             top: 16,
             right: 506,
             bottom: 38,
         },
         badge_font,
-        colorref(248, 113, 113),
+        colorref(110, 110, 115),
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 
@@ -424,7 +431,7 @@ unsafe fn paint_overlay(hwnd: HWND) {
             bottom: 66,
         },
         title_font,
-        colorref(255, 255, 255),
+        colorref(29, 29, 31),
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 
@@ -439,36 +446,38 @@ unsafe fn paint_overlay(hwnd: HWND) {
             bottom: 94,
         },
         body_font,
-        colorref(209, 213, 219),
+        colorref(110, 110, 115),
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 
-    // Botón "Abrir Panel"
-    let ob1 = SelectObject(hdc, badge_brush);
-    let op1 = SelectObject(hdc, badge_pen);
+    // Botón píldora Azul Apple "Abrir panel"
+    let blue_brush = CreateSolidBrush(colorref(0, 113, 227));
+    let blue_pen = CreatePen(PS_SOLID, 1, colorref(0, 113, 227));
+    let ob1 = SelectObject(hdc, blue_brush);
+    let op1 = SelectObject(hdc, blue_pen);
     RoundRect(
         hdc,
         OPEN_BTN_RECT.left,
         OPEN_BTN_RECT.top,
         OPEN_BTN_RECT.right,
         OPEN_BTN_RECT.bottom,
-        10,
-        10,
+        40,
+        40,
     );
     SelectObject(hdc, op1);
     SelectObject(hdc, ob1);
     draw_text_line(
         hdc,
-        "Abrir Panel",
+        "Abrir panel",
         OPEN_BTN_RECT,
         btn_font,
         colorref(255, 255, 255),
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
 
-    // Botón "Entendido"
-    let ack_brush = CreateSolidBrush(colorref(35, 37, 43));
-    let ack_pen = CreatePen(PS_SOLID, 1, colorref(75, 85, 99));
+    // Botón píldora secundario "Entendido"
+    let ack_brush = CreateSolidBrush(colorref(242, 242, 247));
+    let ack_pen = CreatePen(PS_SOLID, 1, colorref(220, 220, 226));
     let ob2 = SelectObject(hdc, ack_brush);
     let op2 = SelectObject(hdc, ack_pen);
     RoundRect(
@@ -477,8 +486,8 @@ unsafe fn paint_overlay(hwnd: HWND) {
         ACK_BTN_RECT.top,
         ACK_BTN_RECT.right,
         ACK_BTN_RECT.bottom,
-        10,
-        10,
+        40,
+        40,
     );
     SelectObject(hdc, op2);
     SelectObject(hdc, ob2);
@@ -487,14 +496,16 @@ unsafe fn paint_overlay(hwnd: HWND) {
         "Entendido",
         ACK_BTN_RECT,
         btn_font,
-        colorref(229, 231, 235),
+        colorref(29, 29, 31),
         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
 
     DeleteObject(ack_pen);
     DeleteObject(ack_brush);
-    DeleteObject(badge_pen);
-    DeleteObject(badge_brush);
+    DeleteObject(blue_pen);
+    DeleteObject(blue_brush);
+    DeleteObject(soft_red_pen);
+    DeleteObject(soft_red_brush);
     DeleteObject(btn_font);
     DeleteObject(body_font);
     DeleteObject(title_font);

@@ -2,7 +2,7 @@
 
 use aegisqro_windows::guards::sandbox::{
     build_sandbox_report, collect_sandbox_telemetry, compute_file_info,
-    execute_or_simulate_sandbox, is_pdf_path,
+    evaluate_download_in_sandbox, is_pdf_path, SandboxEvaluation,
 };
 use aegisqro_windows::telemetry::{AgentConfig, TelemetryClient};
 use aegisqro_windows::ui::{
@@ -57,14 +57,23 @@ fn main() {
                     .get(2)
                     .expect("Uso: AegisQRO.exe --scan-file <ruta>");
                 let qdir = cfg.data_dir.join("Quarantine");
-                match execute_or_simulate_sandbox(
+                match evaluate_download_in_sandbox(
                     Path::new(target),
                     &qdir,
                     &cfg.employee_id,
                     &cfg.device_id,
                     false,
                 ) {
-                    Ok((alert, rep, wsb)) => {
+                    Ok(SandboxEvaluation::CleanAllowed { filename, .. }) => {
+                        println!(
+                            "[AegisQRO] Verificado en Sandbox sin amenazas: {filename} (permitido)"
+                        );
+                    }
+                    Ok(SandboxEvaluation::ThreatIsolated {
+                        alert,
+                        report: rep,
+                        wsb_path: wsb,
+                    }) => {
                         let synced = telemetry.send_sandbox_report(&rep);
                         println!(
                             "[AegisQRO] {} | wsb={} | synced={synced}",

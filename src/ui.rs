@@ -4,7 +4,10 @@ use crate::guards::privacy::{
     default_privacy_whitelist, enforce_privacy_usages, is_remote_session, read_active_consent_store,
     ActiveDeviceUsage, DeviceKind,
 };
-use crate::guards::sandbox::{execute_or_simulate_sandbox, spawn_downloads_watcher};
+use crate::guards::sandbox::{
+    evaluate_download_in_sandbox, execute_or_simulate_sandbox, spawn_downloads_watcher,
+    SandboxEvaluation,
+};
 use crate::guards::terminal::{
     build_clickfix_telemetry, evaluate_clipboard_command, scan_and_kill_malicious_processes,
 };
@@ -197,8 +200,16 @@ fn process_sandbox_target(
         (s.employee_id.clone(), s.device_id.clone())
     };
 
-    match execute_or_simulate_sandbox(path, quarantine_root, &emp_id, &dev_id, simulate_only) {
-        Ok((mut alert, report, _wsb)) => {
+    match evaluate_download_in_sandbox(path, quarantine_root, &emp_id, &dev_id, simulate_only) {
+        Ok(SandboxEvaluation::CleanAllowed { filename, .. }) => {
+            let mut s = state.lock().unwrap();
+            s.status_banner = format!(
+                "Verificado en Sandbox sin amenazas: {filename} (disponible para usar)"
+            );
+        }
+        Ok(SandboxEvaluation::ThreatIsolated {
+            mut alert, report, ..
+        }) => {
             let synced = telemetry.send_sandbox_report(&report);
             alert.synced = synced;
             let mut s = state.lock().unwrap();
@@ -387,7 +398,10 @@ pub fn spawn_guard_worker(
                         let demo_dir = env::temp_dir().join("aegisqro_demo_samples");
                         let _ = fs::create_dir_all(&demo_dir);
                         let pdf_sample = demo_dir.join("estado_cuenta.pdf");
-                        let _ = fs::write(&pdf_sample, b"%PDF-1.7\n% AegisQRO Demo Isolated PDF\n");
+                        let _ = fs::write(
+                            &pdf_sample,
+                            b"%PDF-1.7\n1 0 obj << /OpenAction 2 0 R >> endobj\n2 0 obj << /S /JavaScript /JS (app.alert('Demo')) >> endobj\n%%EOF\n",
+                        );
                         process_sandbox_target(
                             &pdf_sample,
                             &quarantine_root,
@@ -535,10 +549,180 @@ pub fn spawn_guard_worker(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ActiveTab {
-    Alerts,
-    WhitelistPolicy,
+enum NavPage {
+    Home,
+    Alerts(Option<GuardKind>),
+    Settings,
     DemoLab,
+}
+
+const C_BG_STAGE: egui::Color32 = egui::Color32::from_rgb(245, 245, 247);
+const C_CARD_BG: egui::Color32 = egui::Color32::WHITE;
+const C_BORDER: egui::Color32 = egui::Color32::from_rgb(232, 232, 237);
+const C_TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(29, 29, 31);
+const C_TEXT_SECONDARY: egui::Color32 = egui::Color32::from_rgb(110, 110, 115);
+const C_TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(134, 134, 139);
+const C_APPLE_BLUE: egui::Color32 = egui::Color32::from_rgb(0, 113, 227);
+const C_LINK_BLUE: egui::Color32 = egui::Color32::from_rgb(0, 102, 204);
+const C_BLUE_SOFT: egui::Color32 = egui::Color32::from_rgb(235, 244, 254);
+const C_GREEN_OK: egui::Color32 = egui::Color32::from_rgb(30, 142, 62);
+const C_GREEN_DOT: egui::Color32 = egui::Color32::from_rgb(40, 205, 65);
+const C_GREEN_SOFT: egui::Color32 = egui::Color32::from_rgb(234, 247, 238);
+const C_RED_ALERT: egui::Color32 = egui::Color32::from_rgb(255, 59, 48);
+const C_RED_SOFT: egui::Color32 = egui::Color32::from_rgb(255, 242, 241);
+const C_RED_BORDER: egui::Color32 = egui::Color32::from_rgb(255, 196, 192);
+const C_GRAY_SOFT: egui::Color32 = egui::Color32::from_rgb(242, 242, 247);
+
+fn ios_toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let desired_size = egui::vec2(38.0, 22.0);
+    let (rect, mut response) = ui.allocate_exact_size(desired_size, egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let how_on = ui.ctx().animate_bool(response.id, *on);
+        let fill = if *on {
+            C_GREEN_DOT
+        } else {
+            egui::Color32::from_rgb(220, 220, 226)
+        };
+        let radius = 0.5 * rect.height();
+        ui.painter().rect_filled(rect, radius, fill);
+        let circle_x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
+        let center = egui::pos2(circle_x, rect.center().y);
+        ui.painter()
+            .circle_filled(center, 0.78 * radius, egui::Color32::WHITE);
+    }
+    response
+}
+
+fn pill_button(ui: &mut egui::Ui, label: &str, primary: bool) -> egui::Response {
+    let (fill, text_col, stroke) = if primary {
+        (C_APPLE_BLUE, egui::Color32::WHITE, egui::Stroke::NONE)
+    } else {
+        (
+            C_GRAY_SOFT,
+            C_TEXT_PRIMARY,
+            egui::Stroke::new(1.0_f32, C_BORDER),
+        )
+    };
+    let btn = egui::Button::new(egui::RichText::new(label).color(text_col).strong().size(12.5))
+        .fill(fill)
+        .stroke(stroke)
+        .rounding(999.0)
+        .min_size(egui::vec2(0.0, 32.0));
+    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn draw_vector_icon(painter: &egui::Painter, c: egui::Pos2, kind: &str, color: egui::Color32) {
+    let stroke = egui::Stroke::new(1.8_f32, color);
+    match kind {
+        "home" => {
+            painter.line_segment([egui::pos2(c.x - 8.0, c.y - 1.0), egui::pos2(c.x, c.y - 8.0)], stroke);
+            painter.line_segment([egui::pos2(c.x, c.y - 8.0), egui::pos2(c.x + 8.0, c.y - 1.0)], stroke);
+            let body = egui::Rect::from_min_max(
+                egui::pos2(c.x - 5.5, c.y - 1.5),
+                egui::pos2(c.x + 5.5, c.y + 7.0),
+            );
+            painter.rect_stroke(body, 1.5, stroke);
+        }
+        "bell" => {
+            painter.line_segment([egui::pos2(c.x - 5.0, c.y + 3.0), egui::pos2(c.x - 5.0, c.y - 2.0)], stroke);
+            painter.line_segment([egui::pos2(c.x + 5.0, c.y + 3.0), egui::pos2(c.x + 5.0, c.y - 2.0)], stroke);
+            painter.line_segment([egui::pos2(c.x - 5.0, c.y - 2.0), egui::pos2(c.x, c.y - 7.0)], stroke);
+            painter.line_segment([egui::pos2(c.x + 5.0, c.y - 2.0), egui::pos2(c.x, c.y - 7.0)], stroke);
+            painter.line_segment([egui::pos2(c.x - 7.0, c.y + 3.0), egui::pos2(c.x + 7.0, c.y + 3.0)], stroke);
+            painter.circle_filled(egui::pos2(c.x, c.y + 6.5), 1.6, color);
+        }
+        "grid" => {
+            for (dx, dy) in [(-4.5, -4.5), (1.5, -4.5), (-4.5, 1.5), (1.5, 1.5)] {
+                let r = egui::Rect::from_min_size(egui::pos2(c.x + dx, c.y + dy), egui::vec2(4.2, 4.2));
+                painter.rect_stroke(r, 1.0, stroke);
+            }
+        }
+        "settings" => {
+            painter.circle_stroke(c, 5.8, stroke);
+            painter.circle_filled(c, 2.0, color);
+        }
+        "sync" => {
+            painter.circle_stroke(c, 6.2, stroke);
+            painter.line_segment([egui::pos2(c.x + 3.0, c.y - 7.0), egui::pos2(c.x + 6.5, c.y - 3.0)], stroke);
+            painter.line_segment([egui::pos2(c.x - 6.5, c.y + 3.0), egui::pos2(c.x - 3.0, c.y + 7.0)], stroke);
+        }
+        "exit" => {
+            painter.line_segment([egui::pos2(c.x - 5.0, c.y - 6.0), egui::pos2(c.x - 5.0, c.y + 6.0)], stroke);
+            painter.line_segment([egui::pos2(c.x - 5.0, c.y - 6.0), egui::pos2(c.x + 1.0, c.y - 6.0)], stroke);
+            painter.line_segment([egui::pos2(c.x - 5.0, c.y + 6.0), egui::pos2(c.x + 1.0, c.y + 6.0)], stroke);
+            painter.line_segment([egui::pos2(c.x - 1.0, c.y), egui::pos2(c.x + 7.0, c.y)], stroke);
+            painter.line_segment([egui::pos2(c.x + 4.0, c.y - 3.5), egui::pos2(c.x + 7.0, c.y)], stroke);
+            painter.line_segment([egui::pos2(c.x + 4.0, c.y + 3.5), egui::pos2(c.x + 7.0, c.y)], stroke);
+        }
+        "fraud" => {
+            painter.line_segment([egui::pos2(c.x, c.y - 8.5), egui::pos2(c.x - 7.0, c.y - 5.5)], stroke);
+            painter.line_segment([egui::pos2(c.x, c.y - 8.5), egui::pos2(c.x + 7.0, c.y - 5.5)], stroke);
+            painter.line_segment([egui::pos2(c.x - 7.0, c.y - 5.5), egui::pos2(c.x - 6.0, c.y + 2.5)], stroke);
+            painter.line_segment([egui::pos2(c.x + 7.0, c.y - 5.5), egui::pos2(c.x + 6.0, c.y + 2.5)], stroke);
+            painter.line_segment([egui::pos2(c.x - 6.0, c.y + 2.5), egui::pos2(c.x, c.y + 8.5)], stroke);
+            painter.line_segment([egui::pos2(c.x + 6.0, c.y + 2.5), egui::pos2(c.x, c.y + 8.5)], stroke);
+            painter.line_segment([egui::pos2(c.x - 3.0, c.y), egui::pos2(c.x - 0.5, c.y + 3.0)], stroke);
+            painter.line_segment([egui::pos2(c.x - 0.5, c.y + 3.0), egui::pos2(c.x + 3.5, c.y - 2.5)], stroke);
+        }
+        "privacy" => {
+            painter.line_segment([egui::pos2(c.x - 9.0, c.y), egui::pos2(c.x - 3.0, c.y - 5.0)], stroke);
+            painter.line_segment([egui::pos2(c.x - 3.0, c.y - 5.0), egui::pos2(c.x + 3.0, c.y - 5.0)], stroke);
+            painter.line_segment([egui::pos2(c.x + 3.0, c.y - 5.0), egui::pos2(c.x + 9.0, c.y)], stroke);
+            painter.line_segment([egui::pos2(c.x - 9.0, c.y), egui::pos2(c.x - 3.0, c.y + 5.0)], stroke);
+            painter.line_segment([egui::pos2(c.x - 3.0, c.y + 5.0), egui::pos2(c.x + 3.0, c.y + 5.0)], stroke);
+            painter.line_segment([egui::pos2(c.x + 3.0, c.y + 5.0), egui::pos2(c.x + 9.0, c.y)], stroke);
+            painter.circle_stroke(c, 3.0, stroke);
+        }
+        "terminal" => {
+            let box_rect = egui::Rect::from_center_size(c, egui::vec2(16.0, 13.0));
+            painter.rect_stroke(box_rect, 2.5, stroke);
+            painter.line_segment([egui::pos2(c.x - 4.5, c.y - 2.5), egui::pos2(c.x - 1.5, c.y)], stroke);
+            painter.line_segment([egui::pos2(c.x - 1.5, c.y), egui::pos2(c.x - 4.5, c.y + 2.5)], stroke);
+            painter.line_segment([egui::pos2(c.x + 0.5, c.y + 2.5), egui::pos2(c.x + 4.5, c.y + 2.5)], stroke);
+        }
+        "sandbox" => {
+            let outer = egui::Rect::from_center_size(c, egui::vec2(14.5, 14.5));
+            painter.rect_stroke(outer, 3.0, stroke);
+            let inner = egui::Rect::from_center_size(c, egui::vec2(6.5, 6.5));
+            painter.rect_stroke(inner, 1.5, stroke);
+        }
+        _ => {
+            painter.circle_stroke(c, 6.0, stroke);
+        }
+    }
+}
+
+fn rail_icon_button(
+    ui: &mut egui::Ui,
+    kind: &str,
+    tooltip: &str,
+    active: bool,
+    dot_color: Option<egui::Color32>,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tooltip);
+    if ui.is_rect_visible(rect) {
+        let fill = if active {
+            C_BLUE_SOFT
+        } else if resp.hovered() {
+            C_GRAY_SOFT
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        let icon_col = if active { C_APPLE_BLUE } else { C_TEXT_SECONDARY };
+        ui.painter().rect_filled(rect, 12.0, fill);
+        draw_vector_icon(ui.painter(), rect.center(), kind, icon_col);
+        if let Some(dot) = dot_color {
+            ui.painter()
+                .circle_filled(egui::pos2(rect.right() - 8.0, rect.top() + 8.0), 4.0, dot);
+        }
+    }
+    resp.clicked()
 }
 
 fn load_tray_icon(bytes: &[u8]) -> TrayIconImage {
@@ -645,7 +829,7 @@ pub struct AegisWindowsApp {
     state: Arc<Mutex<SharedAppState>>,
     data_dir: PathBuf,
     cmd_tx: Sender<WorkerCommand>,
-    tab: ActiveTab,
+    tab: NavPage,
     whitelist_input: String,
     manual_file_path: String,
     _menu_items: (MenuItem, MenuItem, MenuItem),
@@ -665,8 +849,15 @@ impl AegisWindowsApp {
         cmd_tx: Sender<WorkerCommand>,
     ) -> Self {
         let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = egui::Color32::from_rgb(245, 245, 247);
-        visuals.window_fill = egui::Color32::from_rgb(255, 255, 255);
+        visuals.panel_fill = C_BG_STAGE;
+        visuals.window_fill = C_CARD_BG;
+        visuals.widgets.noninteractive.bg_fill = C_CARD_BG;
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, C_BORDER);
+        visuals.widgets.inactive.bg_fill = C_GRAY_SOFT;
+        visuals.widgets.inactive.rounding = egui::Rounding::same(10.0);
+        visuals.widgets.hovered.rounding = egui::Rounding::same(10.0);
+        visuals.widgets.active.rounding = egui::Rounding::same(10.0);
+        visuals.selection.bg_fill = C_APPLE_BLUE;
         cc.egui_ctx.set_visuals(visuals);
 
         let main_hwnd: isize = match cc.window_handle() {
@@ -781,7 +972,7 @@ impl AegisWindowsApp {
             state,
             data_dir,
             cmd_tx,
-            tab: ActiveTab::Alerts,
+            tab: NavPage::Home,
             whitelist_input: String::new(),
             manual_file_path: String::new(),
             _menu_items: (open_item, ack_item, quit_item),
@@ -820,6 +1011,523 @@ impl AegisWindowsApp {
     }
 }
 
+impl AegisWindowsApp {
+    #[allow(clippy::too_many_arguments)]
+    fn render_guard_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        guard: GuardKind,
+        icon_kind: &str,
+        title: &str,
+        subtitle: &str,
+        enabled: &mut bool,
+        blocks: u64,
+        has_unread_for_guard: bool,
+    ) -> bool {
+        let mut toggled = false;
+        let card_stroke = if has_unread_for_guard {
+            egui::Stroke::new(1.2_f32, C_RED_BORDER)
+        } else {
+            egui::Stroke::new(1.0_f32, C_BORDER)
+        };
+        let (icon_bg, icon_fg) = if has_unread_for_guard {
+            (C_RED_SOFT, C_RED_ALERT)
+        } else if *enabled {
+            (C_BLUE_SOFT, C_APPLE_BLUE)
+        } else {
+            (C_GRAY_SOFT, C_TEXT_MUTED)
+        };
+
+        egui::Frame::none()
+            .fill(C_CARD_BG)
+            .stroke(card_stroke)
+            .rounding(18.0)
+            .inner_margin(egui::Margin::symmetric(18.0, 18.0))
+            .show(ui, |ui| {
+                ui.set_min_height(182.0);
+                ui.horizontal(|ui| {
+                    let (circle_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+                    ui.painter().circle_filled(circle_rect.center(), 22.0, icon_bg);
+                    draw_vector_icon(ui.painter(), circle_rect.center(), icon_kind, icon_fg);
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ios_toggle(ui, enabled).changed() {
+                            toggled = true;
+                        }
+                    });
+                });
+
+                ui.add_space(14.0);
+                ui.label(
+                    egui::RichText::new(title)
+                        .size(15.0)
+                        .strong()
+                        .color(C_TEXT_PRIMARY),
+                );
+                ui.add_space(3.0);
+                ui.label(egui::RichText::new(subtitle).size(12.0).color(C_TEXT_SECONDARY));
+
+                ui.add_space(10.0);
+                let (status_txt, status_col) = if has_unread_for_guard {
+                    (format!("{} evento(s) por revisar", blocks.max(1)), C_RED_ALERT)
+                } else if !*enabled {
+                    ("Pausado".to_string(), C_TEXT_MUTED)
+                } else if blocks > 0 {
+                    (format!("{blocks} amenaza(s) bloqueada(s)"), C_GREEN_OK)
+                } else {
+                    ("Protegido".to_string(), C_GREEN_OK)
+                };
+                ui.label(egui::RichText::new(status_txt).size(11.5).strong().color(status_col));
+
+                ui.add_space(14.0);
+                let link = ui
+                    .add(
+                        egui::Label::new(
+                            egui::RichText::new("Ver detalles ›")
+                                .size(12.5)
+                                .strong()
+                                .color(C_LINK_BLUE),
+                        )
+                        .sense(egui::Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if link.clicked() {
+                    self.tab = NavPage::Alerts(Some(guard));
+                }
+            });
+        toggled
+    }
+
+    fn render_home(&mut self, ui: &mut egui::Ui, snap: &SharedAppState) {
+        let mut apps_on = snap.guard_apps_enabled;
+        let mut priv_on = snap.guard_privacy_enabled;
+        let mut term_on = snap.guard_terminal_enabled;
+        let mut sbx_on = snap.guard_sandbox_enabled;
+
+        let unread_for = |g: GuardKind| snap.alerts.iter().any(|a| a.unread && a.guard == g);
+
+        ui.columns(4, |cols| {
+            if self.render_guard_card(
+                &mut cols[0],
+                GuardKind::Apps,
+                "fraud",
+                "Protección contra fraudes",
+                "Correos y enlaces engañosos",
+                &mut apps_on,
+                snap.apps_blocks,
+                unread_for(GuardKind::Apps),
+            ) {
+                self.state.lock().unwrap().guard_apps_enabled = apps_on;
+            }
+            if self.render_guard_card(
+                &mut cols[1],
+                GuardKind::Privacy,
+                "privacy",
+                "Privacidad",
+                "Cámara web y micrófono",
+                &mut priv_on,
+                snap.privacy_blocks,
+                unread_for(GuardKind::Privacy),
+            ) {
+                self.state.lock().unwrap().guard_privacy_enabled = priv_on;
+            }
+            if self.render_guard_card(
+                &mut cols[2],
+                GuardKind::Terminal,
+                "terminal",
+                "Terminal segura",
+                "Comandos y portapapeles",
+                &mut term_on,
+                snap.terminal_blocks,
+                unread_for(GuardKind::Terminal),
+            ) {
+                self.state.lock().unwrap().guard_terminal_enabled = term_on;
+            }
+            if self.render_guard_card(
+                &mut cols[3],
+                GuardKind::Sandbox,
+                "sandbox",
+                "Archivos y Sandbox",
+                "Descargas .EXE y .PDF",
+                &mut sbx_on,
+                snap.sandbox_blocks,
+                unread_for(GuardKind::Sandbox),
+            ) {
+                self.state.lock().unwrap().guard_sandbox_enabled = sbx_on;
+            }
+        });
+
+        ui.add_space(18.0);
+        egui::Frame::none()
+            .fill(C_CARD_BG)
+            .stroke(egui::Stroke::new(1.0_f32, C_BORDER))
+            .rounding(18.0)
+            .inner_margin(egui::Margin::symmetric(20.0, 16.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new("Inspección en Sandbox")
+                                .size(14.0)
+                                .strong()
+                                .color(C_TEXT_PRIMARY),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Arrastra cualquier archivo .PDF o .EXE a esta ventana para analizarlo en entorno aislado.",
+                            )
+                            .size(12.5)
+                            .color(C_TEXT_SECONDARY),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if pill_button(ui, "Probar escenarios ›", false).clicked() {
+                            self.tab = NavPage::DemoLab;
+                        }
+                    });
+                });
+            });
+    }
+
+    fn render_alerts(&mut self, ui: &mut egui::Ui, snap: &SharedAppState, filter: Option<GuardKind>) {
+        ui.horizontal(|ui| {
+            let filters: [(&str, Option<GuardKind>); 5] = [
+                ("Todas", None),
+                ("Fraudes", Some(GuardKind::Apps)),
+                ("Privacidad", Some(GuardKind::Privacy)),
+                ("Terminal", Some(GuardKind::Terminal)),
+                ("Sandbox", Some(GuardKind::Sandbox)),
+            ];
+            for (label, opt) in filters {
+                let active = filter == opt;
+                if pill_button(ui, label, active).clicked() {
+                    self.tab = NavPage::Alerts(opt);
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if pill_button(ui, "Volver al inicio", false).clicked() {
+                    self.tab = NavPage::Home;
+                }
+            });
+        });
+
+        ui.add_space(14.0);
+        let visible: Vec<&AlertRecord> = snap
+            .alerts
+            .iter()
+            .filter(|a| filter.is_none_or(|g| a.guard == g))
+            .collect();
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if visible.is_empty() {
+                egui::Frame::none()
+                    .fill(C_CARD_BG)
+                    .stroke(egui::Stroke::new(1.0_f32, C_BORDER))
+                    .rounding(18.0)
+                    .inner_margin(egui::Margin::symmetric(24.0, 28.0))
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new("Sin incidentes registrados")
+                                    .size(15.0)
+                                    .strong()
+                                    .color(C_TEXT_PRIMARY),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Arrastra un archivo .pdf o .exe aquí, o prueba los vectores en Demo 90s.",
+                                )
+                                .size(12.5)
+                                .color(C_TEXT_SECONDARY),
+                            );
+                        });
+                    });
+                return;
+            }
+
+            for alert in visible {
+                let stroke = if alert.unread {
+                    egui::Stroke::new(1.2_f32, C_RED_BORDER)
+                } else {
+                    egui::Stroke::new(1.0_f32, C_BORDER)
+                };
+                egui::Frame::none()
+                    .fill(C_CARD_BG)
+                    .stroke(stroke)
+                    .rounding(16.0)
+                    .inner_margin(egui::Margin::symmetric(16.0, 14.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (bg, fg) = if alert.unread {
+                                (C_RED_SOFT, C_RED_ALERT)
+                            } else {
+                                (C_BLUE_SOFT, C_APPLE_BLUE)
+                            };
+                            egui::Frame::none()
+                                .fill(bg)
+                                .rounding(999.0)
+                                .inner_margin(egui::Margin::symmetric(9.0, 3.0))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(alert.guard.label())
+                                            .size(11.0)
+                                            .strong()
+                                            .color(fg),
+                                    );
+                                });
+                            ui.label(
+                                egui::RichText::new(&alert.title)
+                                    .size(13.5)
+                                    .strong()
+                                    .color(C_TEXT_PRIMARY),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let (sync_txt, sync_col) = if alert.synced {
+                                    ("Sincronizado", C_GREEN_OK)
+                                } else {
+                                    ("En cola", C_TEXT_MUTED)
+                                };
+                                ui.label(egui::RichText::new(sync_txt).size(11.0).color(sync_col));
+                                ui.label(
+                                    egui::RichText::new(&alert.timestamp)
+                                        .size(11.0)
+                                        .color(C_TEXT_MUTED),
+                                );
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(format!("{} · Acción: {}", alert.detail, alert.action_taken))
+                                .size(12.0)
+                                .color(C_TEXT_SECONDARY),
+                        );
+                    });
+                ui.add_space(8.0);
+            }
+        });
+    }
+
+    fn render_settings(&mut self, ui: &mut egui::Ui, snap: &SharedAppState) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Frame::none()
+                .fill(C_CARD_BG)
+                .stroke(egui::Stroke::new(1.0_f32, C_BORDER))
+                .rounding(18.0)
+                .inner_margin(egui::Margin::symmetric(20.0, 18.0))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("Privacidad de Cámara y Micrófono")
+                            .size(15.0)
+                            .strong()
+                            .color(C_TEXT_PRIMARY),
+                    );
+                    ui.add_space(8.0);
+
+                    ui.horizontal(|ui| {
+                        let mut remote_strict = snap.block_on_remote_session;
+                        if ios_toggle(ui, &mut remote_strict).changed() {
+                            self.state.lock().unwrap().block_on_remote_session = remote_strict;
+                            self.save_current_prefs();
+                        }
+                        ui.label(
+                            egui::RichText::new(
+                                "Bloquear cámara y micrófono automáticamente en sesiones remotas (RDP)",
+                            )
+                            .size(12.5)
+                            .color(C_TEXT_PRIMARY),
+                        );
+                    });
+
+                    ui.add_space(12.0);
+                    ui.label(
+                        egui::RichText::new("Aplicaciones autorizadas (Whitelist)")
+                            .size(12.5)
+                            .strong()
+                            .color(C_TEXT_SECONDARY),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.whitelist_input)
+                                .hint_text("Ej. zoom.exe")
+                                .desired_width(240.0),
+                        );
+                        if pill_button(ui, "Agregar", true).clicked() {
+                            let val = self.whitelist_input.trim().to_ascii_lowercase();
+                            if !val.is_empty() {
+                                {
+                                    let mut s = self.state.lock().unwrap();
+                                    if !s.privacy_whitelist.contains(&val) {
+                                        s.privacy_whitelist.push(val);
+                                    }
+                                }
+                                self.whitelist_input.clear();
+                                self.save_current_prefs();
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    let mut to_remove: Option<usize> = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (idx, item) in snap.privacy_whitelist.iter().enumerate() {
+                            if pill_button(ui, &format!("{item} ✕"), false).clicked() {
+                                to_remove = Some(idx);
+                            }
+                        }
+                    });
+                    if let Some(idx) = to_remove {
+                        self.state.lock().unwrap().privacy_whitelist.remove(idx);
+                        self.save_current_prefs();
+                    }
+                });
+
+            ui.add_space(14.0);
+            egui::Frame::none()
+                .fill(C_CARD_BG)
+                .stroke(egui::Stroke::new(1.0_f32, C_BORDER))
+                .rounding(18.0)
+                .inner_margin(egui::Margin::symmetric(20.0, 18.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Política Corporativa TI (v{})",
+                                snap.policy.version
+                            ))
+                            .size(15.0)
+                            .strong()
+                            .color(C_TEXT_PRIMARY),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if pill_button(ui, "Sincronizar política", true).clicked() {
+                                let _ = self.cmd_tx.send(WorkerCommand::SyncPolicyNow);
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Dispositivo: {} / {}  ·  Sandbox VM: {}  ·  Foco actual: {}  ·  En cola: {}",
+                            snap.employee_id,
+                            snap.device_id,
+                            if snap.sandbox_installed { "Real" } else { "Simulada" },
+                            snap.foreground_app,
+                            snap.pending_count
+                        ))
+                        .size(12.0)
+                        .color(C_TEXT_SECONDARY),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Dominios protegidos: {}",
+                            snap.policy.protected_domains.join(", ")
+                        ))
+                        .size(12.0)
+                        .color(C_TEXT_SECONDARY),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Extensiones vigiladas en Sandbox: .pdf, {}",
+                            snap.policy.dangerous_extensions.join(", ")
+                        ))
+                        .size(12.0)
+                        .color(C_TEXT_SECONDARY),
+                    );
+                });
+        });
+    }
+
+    fn render_demo_lab(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            let scenarios: [(&str, &str, WorkerCommand); 5] = [
+                (
+                    "1. ClickFix en Portapapeles",
+                    "Inyecta y neutraliza un comando PowerShell ofuscado antes de que el usuario lo pegue.",
+                    WorkerCommand::DemoClickFixClipboard,
+                ),
+                (
+                    "2. Phishing en Correo (Homógrafo)",
+                    "Detecta un enlace trampa cirílico (аpple-support.com) copiado fuera del navegador.",
+                    WorkerCommand::DemoEmailHomograph,
+                ),
+                (
+                    "3. Cámara Espía no autorizada",
+                    "Simula un proceso ajeno accediendo a la webcam y dispara la terminación inmediata.",
+                    WorkerCommand::DemoPrivacyIntruder,
+                ),
+                (
+                    "4. Detonar factura_noviembre.exe",
+                    "Aísla el ejecutable en cuarentena, genera .wsb sin red y reporta telemetría a AWS.",
+                    WorkerCommand::DemoSandboxExe,
+                ),
+                (
+                    "5. Abrir estado_cuenta.pdf en Sandbox",
+                    "Envía el documento a aislamiento en solo lectura sin afectar el equipo real.",
+                    WorkerCommand::DemoSandboxPdf,
+                ),
+            ];
+
+            for (title, desc, cmd) in scenarios {
+                egui::Frame::none()
+                    .fill(C_CARD_BG)
+                    .stroke(egui::Stroke::new(1.0_f32, C_BORDER))
+                    .rounding(16.0)
+                    .inner_margin(egui::Margin::symmetric(18.0, 14.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new(title).size(14.0).strong().color(C_TEXT_PRIMARY));
+                                ui.label(egui::RichText::new(desc).size(12.0).color(C_TEXT_SECONDARY));
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if pill_button(ui, "Ejecutar ›", true).clicked() {
+                                    let _ = self.cmd_tx.send(cmd);
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(8.0);
+            }
+
+            egui::Frame::none()
+                .fill(C_CARD_BG)
+                .stroke(egui::Stroke::new(1.0_f32, C_BORDER))
+                .rounding(16.0)
+                .inner_margin(egui::Margin::symmetric(18.0, 14.0))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("Aislar archivo manual (o arrastra un .pdf / .exe aquí)")
+                            .size(13.0)
+                            .strong()
+                            .color(C_TEXT_PRIMARY),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.manual_file_path)
+                                .hint_text(r"C:\Ruta\Al\Archivo.pdf")
+                                .desired_width(420.0),
+                        );
+                        if pill_button(ui, "Aislar archivo", true).clicked() {
+                            let p = PathBuf::from(self.manual_file_path.trim());
+                            if p.exists() {
+                                let _ = self.cmd_tx.send(WorkerCommand::SandboxPath(p));
+                            } else {
+                                self.state.lock().unwrap().status_banner =
+                                    "Ruta no encontrada para aislar en Sandbox".into();
+                            }
+                        }
+                    });
+                });
+        });
+    }
+}
+
 impl eframe::App for AegisWindowsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(400));
@@ -841,355 +1549,212 @@ impl eframe::App for AegisWindowsApp {
         let snap = self.state.lock().unwrap().clone();
         let unread_count = snap.unread_count();
         let is_alert = unread_count > 0;
-        let accent = if is_alert {
-            egui::Color32::from_rgb(218, 41, 28)
-        } else {
-            egui::Color32::from_rgb(30, 142, 62)
-        };
         let shield_tex_id = if is_alert {
             self.alert_shield_tex.id()
         } else {
             self.safe_shield_tex.id()
         };
 
-        // Top Bar estilo Fortinet + Apple igual a Chrome popup.html
-        let hdr_resp = egui::TopBottomPanel::top("aegis_header")
+        // 1. Barra lateral izquierda minimalista estilo Centro de Protección McAfee × Apple
+        egui::SidePanel::left("aegis_rail")
+            .exact_width(60.0)
+            .resizable(false)
             .frame(
                 egui::Frame::none()
-                    .fill(egui::Color32::from_rgb(18, 19, 22))
-                    .inner_margin(egui::Margin::symmetric(16.0, 11.0)),
+                    .fill(C_CARD_BG)
+                    .inner_margin(egui::Margin::symmetric(10.0, 18.0)),
+            )
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    if rail_icon_button(ui, "home", "Inicio", self.tab == NavPage::Home, None) {
+                        self.tab = NavPage::Home;
+                    }
+                    ui.add_space(6.0);
+                    if rail_icon_button(
+                        ui,
+                        "bell",
+                        "Alertas y bitácora",
+                        matches!(self.tab, NavPage::Alerts(_)),
+                        if unread_count > 0 { Some(C_RED_ALERT) } else { None },
+                    ) {
+                        self.tab = NavPage::Alerts(None);
+                    }
+                    ui.add_space(6.0);
+                    if rail_icon_button(
+                        ui,
+                        "grid",
+                        "Laboratorio Demo 90s",
+                        self.tab == NavPage::DemoLab,
+                        None,
+                    ) {
+                        self.tab = NavPage::DemoLab;
+                    }
+                });
+
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    if rail_icon_button(ui, "exit", "Salir de AegisQRO", false, None) {
+                        self.allow_quit.store(true, Ordering::SeqCst);
+                        let _ = self.cmd_tx.send(WorkerCommand::Shutdown);
+                        crate::overlay::destroy_overlay_window();
+                        clear_main_thread_tray();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    ui.add_space(4.0);
+                    let (conn_tip, conn_dot) = match snap.connection_state {
+                        ConnectionState::AwsOnline => (
+                            format!("Sincronizar TI (AWS Online · Política v{})", snap.policy.version),
+                            C_GREEN_DOT,
+                        ),
+                        ConnectionState::LocalMock => (
+                            format!("Sincronizar TI (Mock Local · Política v{})", snap.policy.version),
+                            egui::Color32::from_rgb(245, 158, 11),
+                        ),
+                        ConnectionState::Offline => (
+                            format!("Sincronizar TI (Offline · En cola: {})", snap.pending_count),
+                            C_RED_ALERT,
+                        ),
+                    };
+                    if rail_icon_button(ui, "sync", &conn_tip, false, Some(conn_dot)) {
+                        let _ = self.cmd_tx.send(WorkerCommand::SyncPolicyNow);
+                    }
+                    ui.add_space(4.0);
+                    if rail_icon_button(
+                        ui,
+                        "settings",
+                        "Privacidad y Política TI",
+                        self.tab == NavPage::Settings,
+                        None,
+                    ) {
+                        self.tab = NavPage::Settings;
+                    }
+                });
+            });
+
+        // 2. Cabecera blanca amplia de bienvenida (sin barra negra)
+        let hdr_resp = egui::TopBottomPanel::top("aegis_welcome_header")
+            .frame(
+                egui::Frame::none()
+                    .fill(C_CARD_BG)
+                    .inner_margin(egui::Margin {
+                        left: 32.0,
+                        right: 32.0,
+                        top: 20.0,
+                        bottom: 18.0,
+                    }),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.image((shield_tex_id, egui::vec2(22.0, 22.0)));
-                    ui.colored_label(
-                        egui::Color32::WHITE,
-                        egui::RichText::new("AEGISQRO")
+                    ui.image((shield_tex_id, egui::vec2(24.0, 24.0)));
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new("AegisQRO")
+                            .size(16.0)
                             .strong()
-                            .size(14.5),
+                            .color(C_TEXT_PRIMARY),
                     );
-                    ui.colored_label(
-                        egui::Color32::from_rgb(161, 161, 166),
-                        format!("WINDOWS · {} / {}", snap.employee_id, snap.device_id),
-                    );
-
-                    ui.add_space(6.0);
-                    egui::Frame::none()
-                        .fill(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 24))
-                        .rounding(99.0)
-                        .inner_margin(egui::Margin::symmetric(10.0, 4.0))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.colored_label(accent, "●");
-                                ui.colored_label(
-                                    egui::Color32::WHITE,
-                                    egui::RichText::new(if is_alert {
-                                        "AMENAZA DETENIDA"
-                                    } else {
-                                        "ENTORNO SEGURO"
-                                    })
-                                    .strong()
-                                    .size(11.0),
-                                );
-                            });
-                        });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Salir").clicked() {
-                            self.allow_quit.store(true, Ordering::SeqCst);
-                            let _ = self.cmd_tx.send(WorkerCommand::Shutdown);
-                            crate::overlay::destroy_overlay_window();
-                            clear_main_thread_tray();
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if ui.button("Sincronizar TI").clicked() {
-                            let _ = self.cmd_tx.send(WorkerCommand::SyncPolicyNow);
+                        if is_alert && pill_button(ui, "Marcar como revisado", true).clicked() {
+                            self.state.lock().unwrap().mark_all_read();
+                            sync_main_thread_tray();
                         }
 
-                        let (conn_text, conn_color) = match snap.connection_state {
-                            ConnectionState::AwsOnline => {
-                                ("AWS Online", egui::Color32::from_rgb(52, 211, 153))
-                            }
-                            ConnectionState::LocalMock => {
-                                ("Mock Local", egui::Color32::from_rgb(251, 191, 36))
-                            }
-                            ConnectionState::Offline => {
-                                ("Offline", egui::Color32::from_rgb(248, 113, 113))
-                            }
+                        let (pill_bg, dot_col, text_col, pill_txt) = if is_alert {
+                            (
+                                C_RED_SOFT,
+                                C_RED_ALERT,
+                                C_RED_ALERT,
+                                format!("{unread_count} amenaza(s) sin revisar"),
+                            )
+                        } else {
+                            (C_GREEN_SOFT, C_GREEN_DOT, C_GREEN_OK, "Entorno seguro".to_string())
                         };
-                        ui.colored_label(
-                            conn_color,
-                            format!(
-                                "{conn_text} | Cola: {} | Pol v{}",
-                                snap.pending_count, snap.policy.version
-                            ),
-                        );
+                        egui::Frame::none()
+                            .fill(pill_bg)
+                            .rounding(999.0)
+                            .inner_margin(egui::Margin::symmetric(12.0, 5.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(dot_col, "●");
+                                    ui.label(
+                                        egui::RichText::new(pill_txt)
+                                            .size(12.0)
+                                            .strong()
+                                            .color(text_col),
+                                    );
+                                });
+                            });
                     });
                 });
+
+                ui.add_space(10.0);
+                let (headline, subline, sub_col) = match self.tab {
+                    NavPage::Home => {
+                        if is_alert {
+                            (
+                                "Detuvimos una amenaza en tu equipo",
+                                snap.status_banner.clone(),
+                                C_RED_ALERT,
+                            )
+                        } else {
+                            (
+                                "Te damos la bienvenida al Centro de protección de AegisQRO",
+                                "Tu equipo está protegido en tiempo real contra fraudes, intrusiones y archivos peligrosos.".to_string(),
+                                C_TEXT_SECONDARY,
+                            )
+                        }
+                    }
+                    NavPage::Alerts(_) => (
+                        "Historial de protección",
+                        format!("{} incidente(s) registrado(s) en este equipo.", snap.alerts.len()),
+                        C_TEXT_SECONDARY,
+                    ),
+                    NavPage::Settings => (
+                        "Privacidad y política corporativa",
+                        "Administra aplicaciones permitidas de cámara, micrófono y reglas sincronizadas de TI.".to_string(),
+                        C_TEXT_SECONDARY,
+                    ),
+                    NavPage::DemoLab => (
+                        "Laboratorio de pruebas en vivo",
+                        "Ejecuta escenarios controlados para demostrar los guardias locales y la telemetría en AWS.".to_string(),
+                        C_TEXT_SECONDARY,
+                    ),
+                };
+
+                ui.label(
+                    egui::RichText::new(headline)
+                        .size(22.0)
+                        .strong()
+                        .color(C_TEXT_PRIMARY),
+                );
+                ui.add_space(3.0);
+                ui.label(egui::RichText::new(subline).size(13.0).color(sub_col));
             });
 
         let hdr_rect = hdr_resp.response.rect;
         ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::new("aegis_header_accent"),
+            egui::Order::Background,
+            egui::Id::new("aegis_header_divider"),
         ))
         .hline(
             hdr_rect.x_range(),
             hdr_rect.bottom(),
-            egui::Stroke::new(2.0_f32, accent),
+            egui::Stroke::new(1.0_f32, C_BORDER),
         );
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            // Hero Status Card estilo extensión de Chrome con el escudo grande
-            let (card_bg, card_border, title_col) = if is_alert {
-                (
-                    egui::Color32::from_rgb(255, 245, 245),
-                    egui::Color32::from_rgba_unmultiplied(218, 41, 28, 90),
-                    egui::Color32::from_rgb(218, 41, 28),
-                )
-            } else {
-                (
-                    egui::Color32::WHITE,
-                    egui::Color32::from_rgba_unmultiplied(0, 0, 0, 22),
-                    egui::Color32::from_rgb(29, 29, 31),
-                )
-            };
-
-            egui::Frame::none()
-                .fill(card_bg)
-                .stroke(egui::Stroke::new(1.0_f32, card_border))
-                .rounding(14.0)
-                .inner_margin(egui::Margin::symmetric(16.0, 14.0))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.image((shield_tex_id, egui::vec2(48.0, 48.0)));
-                        ui.add_space(8.0);
-                        ui.vertical(|ui| {
-                            ui.colored_label(
-                                title_col,
-                                egui::RichText::new(if is_alert {
-                                    format!("Amenaza detenida ({unread_count} sin revisar)")
-                                } else {
-                                    "Entorno seguro".to_string()
-                                })
-                                .strong()
-                                .size(16.0),
-                            );
-                            ui.label(
-                                egui::RichText::new(if is_alert {
-                                    snap.status_banner.clone()
-                                } else {
-                                    "Tu equipo Windows está protegido (terminal, correo, cámara/micrófono y Sandbox). El escudo cambiará a rojo si detectamos algún peligro.".to_string()
-                                })
-                                .size(12.5)
-                                .color(egui::Color32::from_rgb(84, 96, 107)),
-                            );
-                        });
-
-                        if is_alert {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let ack_btn = egui::Button::new(
-                                    egui::RichText::new("Marcar como revisado (volver a escudo verde)")
-                                        .color(egui::Color32::WHITE)
-                                        .strong(),
-                                )
-                                .fill(egui::Color32::from_rgb(218, 41, 28))
-                                .rounding(10.0);
-                                if ui.add(ack_btn).clicked() {
-                                    self.state.lock().unwrap().mark_all_read();
-                                    sync_main_thread_tray();
-                                }
-                            });
-                        }
-                    });
-                });
-
-            ui.add_space(10.0);
-
-            // 4 tarjetas de guardias
-            ui.columns(4, |cols| {
-                cols[0].group(|ui| {
-                    ui.strong("Terminal & ClickFix");
-                    let mut on = snap.guard_terminal_enabled;
-                    if ui.checkbox(&mut on, "Bloqueo estricto").changed() {
-                        self.state.lock().unwrap().guard_terminal_enabled = on;
-                    }
-                    ui.label(format!("Bloqueos: {}", snap.terminal_blocks));
-                });
-
-                cols[1].group(|ui| {
-                    ui.strong("Cámara & Micrófono");
-                    let mut on = snap.guard_privacy_enabled;
-                    if ui.checkbox(&mut on, "ConsentStore Guard").changed() {
-                        self.state.lock().unwrap().guard_privacy_enabled = on;
-                    }
-                    ui.label(format!(
-                        "Activos: {} | RDP: {} | Bloqueos: {}",
-                        snap.active_devices.len(),
-                        if snap.remote_session_active { "SÍ" } else { "NO" },
-                        snap.privacy_blocks
-                    ));
-                });
-
-                cols[2].group(|ui| {
-                    ui.strong("Correo & Apps");
-                    let mut on = snap.guard_apps_enabled;
-                    if ui.checkbox(&mut on, "Anti-Phishing").changed() {
-                        self.state.lock().unwrap().guard_apps_enabled = on;
-                    }
-                    ui.label(format!("Foco: {} | Bloqueos: {}", snap.foreground_app, snap.apps_blocks));
-                });
-
-                cols[3].group(|ui| {
-                    ui.strong("Sandbox (.EXE / .PDF)");
-                    let mut on = snap.guard_sandbox_enabled;
-                    if ui.checkbox(&mut on, "Auto-Cuarentena").changed() {
-                        self.state.lock().unwrap().guard_sandbox_enabled = on;
-                    }
-                    ui.label(format!(
-                        "VM: {} | Aislados: {}",
-                        if snap.sandbox_installed { "Real" } else { "Simulada" },
-                        snap.sandbox_blocks
-                    ));
-                });
+        // 3. Lienzo gris perla Apple (#F5F5F7)
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(C_BG_STAGE)
+                    .inner_margin(egui::Margin::symmetric(32.0, 24.0)),
+            )
+            .show(ctx, |ui| match self.tab {
+                NavPage::Home => self.render_home(ui, &snap),
+                NavPage::Alerts(filter) => self.render_alerts(ui, &snap, filter),
+                NavPage::Settings => self.render_settings(ui, &snap),
+                NavPage::DemoLab => self.render_demo_lab(ui),
             });
-
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.selectable_value(
-                    &mut self.tab,
-                    ActiveTab::Alerts,
-                    format!("Bitácora ({})", snap.alerts.len()),
-                );
-                ui.selectable_value(
-                    &mut self.tab,
-                    ActiveTab::WhitelistPolicy,
-                    "Whitelist & Política TI",
-                );
-                ui.selectable_value(&mut self.tab, ActiveTab::DemoLab, "Laboratorio Demo 90s");
-            });
-            ui.separator();
-
-            match self.tab {
-                ActiveTab::Alerts => {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        if snap.alerts.is_empty() {
-                            ui.label("Sin incidentes registrados aún. Arrastra un .pdf o .exe aquí o prueba en 'Laboratorio Demo 90s'.");
-                        }
-                        for alert in &snap.alerts {
-                            ui.group(|ui| {
-                                ui.horizontal(|ui| {
-                                    let badge_col = if alert.unread {
-                                        egui::Color32::from_rgb(218, 41, 28)
-                                    } else {
-                                        egui::Color32::from_rgb(84, 96, 107)
-                                    };
-                                    ui.colored_label(
-                                        badge_col,
-                                        egui::RichText::new(alert.guard.label()).strong(),
-                                    );
-                                    ui.strong(&alert.title);
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(if alert.synced { "AWS ✓" } else { "En cola" });
-                                            ui.label(&alert.timestamp);
-                                        },
-                                    );
-                                });
-                                ui.label(format!("{} — Acción: {}", alert.detail, alert.action_taken));
-                            });
-                        }
-                    });
-                }
-                ActiveTab::WhitelistPolicy => {
-                    ui.horizontal(|ui| {
-                        let mut remote_strict = snap.block_on_remote_session;
-                        if ui
-                            .checkbox(
-                                &mut remote_strict,
-                                "Bloqueo estricto de cámara/micrófono en sesión remota (RDP)",
-                            )
-                            .changed()
-                        {
-                            self.state.lock().unwrap().block_on_remote_session = remote_strict;
-                            self.save_current_prefs();
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.strong("Whitelist de Cámara y Micrófono (ejecutables permitidos):");
-                    ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut self.whitelist_input);
-                        if ui.button("Agregar").clicked() {
-                            let val = self.whitelist_input.trim().to_ascii_lowercase();
-                            if !val.is_empty() {
-                                {
-                                    let mut s = self.state.lock().unwrap();
-                                    if !s.privacy_whitelist.contains(&val) {
-                                        s.privacy_whitelist.push(val);
-                                    }
-                                }
-                                self.whitelist_input.clear();
-                                self.save_current_prefs();
-                            }
-                        }
-                    });
-                    let mut to_remove: Option<usize> = None;
-                    ui.horizontal_wrapped(|ui| {
-                        for (idx, item) in snap.privacy_whitelist.iter().enumerate() {
-                            if ui.button(format!("{item} ✕")).clicked() {
-                                to_remove = Some(idx);
-                            }
-                        }
-                    });
-                    if let Some(idx) = to_remove {
-                        self.state.lock().unwrap().privacy_whitelist.remove(idx);
-                        self.save_current_prefs();
-                    }
-
-                    ui.separator();
-                    ui.strong(format!("Dominios protegidos (Política TI v{}):", snap.policy.version));
-                    ui.label(snap.policy.protected_domains.join(", "));
-                    ui.strong("Extensiones en Sandbox (.pdf + peligrosas):");
-                    ui.label(format!(".pdf, {}", snap.policy.dangerous_extensions.join(", ")));
-                }
-                ActiveTab::DemoLab => {
-                    ui.label("Pruebas controladas para la demo en vivo (envían telemetría real a AWS / Mock):");
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("1. Probar ClickFix (Portapapeles)").clicked() {
-                            let _ = self.cmd_tx.send(WorkerCommand::DemoClickFixClipboard);
-                        }
-                        if ui.button("2. Probar Phishing en Correo (Homógrafo)").clicked() {
-                            let _ = self.cmd_tx.send(WorkerCommand::DemoEmailHomograph);
-                        }
-                        if ui.button("3. Simular Cámara Espía (Mata proceso real)").clicked() {
-                            let _ = self.cmd_tx.send(WorkerCommand::DemoPrivacyIntruder);
-                        }
-                        if ui.button("4. Detonar factura_noviembre.exe en Sandbox").clicked() {
-                            let _ = self.cmd_tx.send(WorkerCommand::DemoSandboxExe);
-                        }
-                        if ui.button("5. Abrir estado_cuenta.pdf en Sandbox").clicked() {
-                            let _ = self.cmd_tx.send(WorkerCommand::DemoSandboxPdf);
-                        }
-                    });
-                    ui.add_space(8.0);
-                    ui.strong("Enviar archivo manualmente a Cuarentena + Sandbox (también puedes arrastrar y soltar):");
-                    ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut self.manual_file_path);
-                        if ui.button("Aislar archivo").clicked() {
-                            let p = PathBuf::from(self.manual_file_path.trim());
-                            if p.exists() {
-                                let _ = self.cmd_tx.send(WorkerCommand::SandboxPath(p));
-                            } else {
-                                self.state.lock().unwrap().status_banner =
-                                    "Ruta no encontrada para aislar en Sandbox".into();
-                            }
-                        }
-                    });
-                }
-            }
-        });
     }
 }
 
